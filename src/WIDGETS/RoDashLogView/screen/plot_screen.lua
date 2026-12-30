@@ -100,10 +100,26 @@ end
 ---
 local function drawHeader(widget)
 
+    local filename = widget.selectedLogFilename or NAME
+    local font = SMLSIZE + SHADOWED + theme.colors.bright
+    local maxWidth = widget.zone.w - 85 - CHART.x - 8
+
+    -- Truncate filename when it exceeds available space
+    while #filename > 0 do
+        local textW = lcd.sizeText(filename, font)
+        if textW <= maxWidth then break end
+        filename = string.sub(filename, 1, -2)
+    end
+
+    if filename ~= (widget.selectedLogFilename or NAME) then
+        filename = filename .. ".."
+    end
+
+    -- Selected log filename, aligned with Y-axis
     lcd.drawText(
-            12, 8,
-            "SIGNAL HISTORY",
-            MIDSIZE + SHADOWED + theme.colors.bright
+            CHART.x, 8,
+            filename,
+            font
     )
 
     lcd.drawText(
