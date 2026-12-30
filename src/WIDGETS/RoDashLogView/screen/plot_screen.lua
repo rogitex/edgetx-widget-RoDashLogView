@@ -13,6 +13,9 @@ local MODE_SELECT = 2
 local MODE_EDIT = 3
 
 local mode = MODE_NORMAL
+local selectedItem = 1
+local ITEM_COUNT = 3
+
 local theme = {}
 
 -- Chart configuration
@@ -83,6 +86,19 @@ local function normalize(value, min_value, max_value)
 end
 
 ---
+--- Get background color for selectable parameter
+---
+local function getColorSelectableItem(itemNumber)
+
+    if mode == MODE_SELECT and selectedItem == itemNumber then
+        return theme.colors.mild
+    end
+
+    return theme.colors.dark
+
+end
+
+---
 --- Draw background
 ---
 local function drawBackground(widget)
@@ -134,7 +150,8 @@ local function drawHeader(widget)
         raster = lib_raster.getPosition(8, 2),
         merge = { row = 0.9, column = 1.8 },
         theme = theme,
-        set_text_color = signals[1].color
+        set_text_color = signals[1].color,
+        set_background_color = getColorSelectableItem(1)
     })
 
     -- Second parameter
@@ -143,7 +160,8 @@ local function drawHeader(widget)
         raster = lib_raster.getPosition(8, 4),
         merge = { row = 0.9, column = 1.8 },
         theme = theme,
-        set_text_color = signals[2].color
+        set_text_color = signals[2].color,
+        set_background_color = getColorSelectableItem(2)
     })
 
     -- Third parameter
@@ -152,7 +170,8 @@ local function drawHeader(widget)
         raster = lib_raster.getPosition(8, 6),
         merge = { row = 0.9, column = 1.8 },
         theme = theme,
-        set_text_color = signals[3].color
+        set_text_color = signals[3].color,
+        set_background_color = getColorSelectableItem(3)
     })
 
 end
@@ -362,7 +381,17 @@ end
 --- Enter selection mode
 ---
 function PLOT_VIEW_SCREEN.startSelection()
+    selectedItem = 1
     mode = MODE_SELECT
+end
+
+---
+--- Confirm selected parameter
+---
+function PLOT_VIEW_SCREEN.confirmSelection(widget)
+    if mode == MODE_SELECT then
+        mode = MODE_NORMAL
+    end
 end
 
 ---
@@ -403,6 +432,22 @@ end
 
 function PLOT_VIEW_SCREEN.isEditing()
     return mode == MODE_EDIT
+end
+
+---
+--- Select next parameter
+---
+function PLOT_VIEW_SCREEN.selectNext()
+    if mode ~= MODE_SELECT then return end
+    selectedItem = selectedItem % ITEM_COUNT + 1
+end
+
+---
+--- Select previous parameter
+---
+function PLOT_VIEW_SCREEN.selectPrevious()
+    if mode ~= MODE_SELECT then return end
+    selectedItem = (selectedItem - 2) % ITEM_COUNT + 1
 end
 
 return PLOT_VIEW_SCREEN
