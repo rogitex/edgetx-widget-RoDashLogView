@@ -1,6 +1,6 @@
 local LOG_VIEW_SCREEN = {}
 
-local NAME = "LOG VIEWER"
+local NAME = "LOG VIEWER FILES"
 
 --- LIBRARY'S
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
