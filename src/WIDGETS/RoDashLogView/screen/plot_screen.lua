@@ -1,3 +1,4 @@
+
 local PLOT_VIEW_SCREEN = {}
 
 local NAME = "LOG VIEW PLOT"
@@ -12,45 +13,112 @@ local MODE_SELECT = 2
 local MODE_EDIT = 3
 
 local mode = MODE_NORMAL
-
 local theme = {}
+
+-- Chart configuration
+local CHART = {
+    x = 43,
+    y = 38,
+    w = 405,
+    h = 205,
+    samples = 41
+}
+
+-- Demo signal configuration
+local signals = {
+    {
+        name = "RQly",
+        color = nil,
+        min = 0,
+        max = 100,
+        values = {}
+    },
+    {
+        name = "1RSS",
+        color = nil,
+        min = -120,
+        max = -40,
+        values = {}
+    },
+    {
+        name = "2RSS",
+        color = nil,
+        min = -120,
+        max = -40,
+        values = {}
+    }
+}
+
+---
+--- Initialize demo telemetry data
+---
+local function createDemoData()
+
+    for i = 1, CHART.samples do
+        local t = i - 1
+
+        -- Link quality
+        signals[1].values[i] =
+        88 + math.sin(t * 0.32) * 8 + math.sin(t * 0.85) * 3
+
+        -- Receiver 1 signal strength
+        signals[2].values[i] =
+        -72 + math.sin(t * 0.38) * 12 + math.sin(t * 0.95) * 4
+
+        -- Receiver 2 signal strength
+        signals[3].values[i] =
+        -81 + math.sin(t * 0.30) * 15 + math.sin(t * 0.72) * 5
+    end
+
+end
+
+---
+--- Normalize signal value to chart coordinates
+---
+local function normalize(value, min_value, max_value)
+
+    local result = (value - min_value) / (max_value - min_value)
+    return math.max(0, math.min(1, result))
+
+end
 
 ---
 --- Draw background
 ---
 local function drawBackground(widget)
-    local colors = theme.colors
 
-    -- Fills the entire background
     lcd.drawFilledRectangle(
             0, 0,
             widget.zone.w, widget.zone.h,
-            colors.dark
+            theme.colors.dark
     )
-
-    local font = XXLSIZE + SHADOWED + colors.deep
-    local textW, textH = lcd.sizeText(NAME, font)
-
-    local x = widget.zone.x + (widget.zone.w - textW) / 2
-    local y = widget.zone.y + (widget.zone.h - textH) / 2
-    lcd.drawText(x, y, NAME, font)
 
 end
 
 ---
---- Draw header
----
---- Expected parameters:
----     widget          -- optional
+--- Draw header components
 ---
 local function drawHeader(widget)
+
+    lcd.drawText(
+            12, 8,
+            "SIGNAL HISTORY",
+            MIDSIZE + SHADOWED + theme.colors.bright
+    )
+
+    lcd.drawText(
+            widget.zone.w - 85, 10,
+            "60 SEC",
+            SMLSIZE + SHADOWED + theme.colors.light
+    )
 
     -- First parameter
     lib_view.headerView({
         header_text = "RQly",
         raster = lib_raster.getPosition(8, 2),
         merge = { row = 0.9, column = 1.8 },
-        theme = theme
+        theme = theme,
+        set_text_color = signals[1].color
     })
 
     -- Second parameter
@@ -58,7 +126,8 @@ local function drawHeader(widget)
         header_text = "1RSS",
         raster = lib_raster.getPosition(8, 4),
         merge = { row = 0.9, column = 1.8 },
-        theme = theme
+        theme = theme,
+        set_text_color = signals[2].color
     })
 
     -- Third parameter
@@ -66,29 +135,130 @@ local function drawHeader(widget)
         header_text = "2RSS",
         raster = lib_raster.getPosition(8, 6),
         merge = { row = 0.9, column = 1.8 },
-        theme = theme
+        theme = theme,
+        set_text_color = signals[3].color
     })
 
 end
 
 ---
+--- Draw chart grid and scales
 ---
----
-local function drawBody(widget)
-    -- todo add components
+local function drawGrid()
+
+    local c = CHART
+
+    -- Horizontal grid and left scale (RQly)
+    for i = 0, 4 do
+        local y = c.y + i * c.h / 4
+
+        lcd.drawLine(
+                c.x, y,
+                c.x + c.w, y,
+                SOLID + theme.colors.medium
+        )
+
+        lcd.drawText(
+                7, y - 5,
+                tostring(100 - i * 25),
+                SMLSIZE + SHADOWED + theme.status_colors.status_green
+        )
+    end
+
+    -- Right scale (RSSI)
+    for i = 0, 4 do
+        local y = c.y + i * c.h / 4
+
+        lcd.drawText(
+                c.x + c.w + 3, y - 5,
+                tostring(-40 - i * 20),
+                SMLSIZE + SHADOWED + theme.status_colors.status_yellow
+        )
+    end
+
+    -- Vertical grid
+    for i = 0, 5 do
+        local x = c.x + i * c.w / 5
+
+        lcd.drawLine(
+                x, c.y,
+                x, c.y + c.h,
+                SOLID + theme.colors.medium
+        )
+    end
+
+    -- Time axis (0 to 60 seconds)
+    local labels = { "0", "12", "24", "36", "48", "60s" }
+
+    for i = 0, 5 do
+        local x = c.x + i * c.w / 5
+
+        lcd.drawText(
+                x - 10,
+                c.y + c.h + 3,
+                labels[i + 1],
+                SMLSIZE + SHADOWED + theme.colors.light
+        )
+    end
+
 end
 
 ---
+--- Draw telemetry signal
 ---
+local function drawSignal(signal)
+
+    local c = CHART
+
+    for i = 1, CHART.samples - 1 do
+        local n1 = normalize(signal.values[i], signal.min, signal.max)
+        local n2 = normalize(signal.values[i + 1], signal.min, signal.max)
+
+        local x1 = c.x + (i - 1) * c.w / (CHART.samples - 1)
+        local x2 = c.x + i * c.w / (CHART.samples - 1)
+
+        local y1 = c.y + c.h - n1 * c.h
+        local y2 = c.y + c.h - n2 * c.h
+
+        lcd.drawLine(
+                x1, y1,
+                x2, y2,
+                SOLID,
+                signal.color
+        )
+    end
+
+end
+
+---
+--- Draw plot components
+---
+local function drawPlot()
+
+    drawGrid()
+
+    for i = 1, #signals do
+        drawSignal(signals[i])
+    end
+
+end
+
+---
+--- Draw body
+---
+local function drawBody(widget)
+
+    drawPlot()
+
+end
+
+---
+--- Draw screen
 ---
 function PLOT_VIEW_SCREEN.draw(widget)
-    -- Draw backgroud
+
     drawBackground(widget)
-
-    -- Draw header components
     drawHeader(widget)
-
-    -- Draw body components
     drawBody(widget)
 
 end
@@ -114,31 +284,17 @@ end
 ---     screen_height,
 ---     column_count,
 ---     row_count,
----     theme   {
----         colors          {
----                             dark,
----                             deep,
----                             mild,
----                             medium,
----                             light,
----                             bright
----                         },
----        status_colors    {
----                             status_green,
----                             status_yellow,
----                             status_orange,
----                             status_red
----                         },
----         borders         {
----                             header_field,
----                             label_value_field,
----                             selection_field
----                         }
----             }
+---     theme
+--- }
 ---
 function PLOT_VIEW_SCREEN.create(par)
 
     theme = par.theme
+
+    -- Assign status colors
+    signals[1].color = theme.status_colors.status_green
+    signals[2].color = theme.status_colors.status_yellow
+    signals[3].color = theme.status_colors.status_orange
 
     lib_raster.createRaster({
         screen_width = par.screen_width,
@@ -146,6 +302,8 @@ function PLOT_VIEW_SCREEN.create(par)
         columns = par.column_count,
         rows = par.row_count
     })
+
+    createDemoData()
 
 end
 

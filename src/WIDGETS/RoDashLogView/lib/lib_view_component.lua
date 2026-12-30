@@ -34,15 +34,17 @@ end
 ---     row_merge,      -- use <=1 for non-merging [ 0.1 .... n ]
 ---     column_merge,   -- use <=1 for non-merging [ 0.1 .... n ]
 ---     text_color,
----     margin          -- set 0 for no y-as margin
+---     margin,         -- set 0 for no y-as margin
+---     set_text_size   -- optional, to overrule the size of the text
 --- }
 ---
 local function drawTextValue(par)
-    local text_size = calculateTextSize({
-        raster = par.raster,
-        row_merge = par.row_merge,
-        column_merge = par.column_merge
-    })
+    local text_size = par.set_text_size or
+            calculateTextSize({
+                raster = par.raster,
+                row_merge = par.row_merge,
+                column_merge = par.column_merge
+            })
 
     local column_w = par.column_merge * par.raster.column_width
     local row_h = par.row_merge * par.raster.row_height
@@ -86,6 +88,7 @@ end
 ---     set_background_color,   -- optional, to overrule the colors from theme.colors
 ---     set_text_color,         -- optional, to overrule the colors from theme.colors
 ---     set_border_color        -- optional, to overrule the colors from theme.colors
+---     set_text_size           -- optional, to overrule the size of the text
 ---
 function VIEW_COMPONENTS.headerView(par)
     local column_w = par.merge.column * par.raster.column_width
@@ -112,7 +115,8 @@ function VIEW_COMPONENTS.headerView(par)
         row_merge = par.merge.row,
         column_merge = par.merge.column,
         text_color = text_color,
-        margin = 0
+        margin = 0,
+        set_text_size = par.set_text_size
     })
 
 end
