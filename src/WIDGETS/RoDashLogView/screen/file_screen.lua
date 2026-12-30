@@ -1,4 +1,4 @@
-local LOG_VIEW_SCREEN = {}
+local LOG_FILE_VIEW_SCREEN = {}
 
 local NAME = "LOG VIEWER FILES"
 
@@ -51,7 +51,7 @@ end
 ---
 ---
 ---
-function LOG_VIEW_SCREEN.draw(widget)
+function LOG_FILE_VIEW_SCREEN.draw(widget)
     -- Draw backgroud
     drawBackground(widget)
 
@@ -106,7 +106,7 @@ end
 ---                         }
 ---             }
 ---
-function LOG_VIEW_SCREEN.create(par)
+function LOG_FILE_VIEW_SCREEN.create(par)
 
     theme = par.theme
 
@@ -122,22 +122,22 @@ end
 ---
 --- Returned the name of the screen
 ---
-function LOG_VIEW_SCREEN.getName()
+function LOG_FILE_VIEW_SCREEN.getName()
     return NAME
 end
 
 ---
 ---
 ---
-function LOG_VIEW_SCREEN.reset(widget)
+function LOG_FILE_VIEW_SCREEN.reset(widget)
     -- nothing needed
 end
 
 ---
 ---
 ---
-function LOG_VIEW_SCREEN.refresh(widget)
+function LOG_FILE_VIEW_SCREEN.refresh(widget)
     -- nothing needed
 end
 
-return LOG_VIEW_SCREEN
+return LOG_FILE_VIEW_SCREEN

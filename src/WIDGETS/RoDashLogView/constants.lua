@@ -18,7 +18,7 @@ CONSTANTS.STATUS_RED = lcd.RGB(170, 45, 45)
 
 --- DEFAULT SETTINGS
 CONSTANTS.DEFAULT_SETTINGS = {
-    dashboard_colors = 1,
+    dashboard_colors = 41,
     border_style = 5
 }
 

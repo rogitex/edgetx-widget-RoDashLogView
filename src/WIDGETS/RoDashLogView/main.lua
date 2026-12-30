@@ -11,10 +11,10 @@
 
 --- LIBRARY'S
 local constants = loadScript("/WIDGETS/RoDashLogView/constants.lua")()
-local lib_util = loadScript("/WIDGETS/RoDashLogView/lib/lib_util.lua")()
 
 --- SCREENS
 local file_screen = loadScript("/WIDGETS/RoDashLogView/screen/file_screen.lua")()
+local plot_screen = loadScript("/WIDGETS/RoDashLogView/screen/plot_screen.lua")()
 local settings_screen = loadScript("/WIDGETS/RoDashLogView/screen/settings_screen.lua")()
 
 --- CONTROLS
@@ -123,6 +123,14 @@ local function createScreens(widget)
         theme = active_theme
     })
 
+    plot_screen.create({
+        screen_width = zone.w,
+        screen_height = zone.h,
+        column_count = 6,
+        row_count = 5,
+        theme = active_theme
+    })
+
     settings_screen.create({
         screen_width = zone.w,
         screen_height = zone.h,
@@ -134,6 +142,7 @@ local function createScreens(widget)
     -- Initialize screen controller
     screen_controller.init({
         file_screen,
+        plot_screen,
         settings_screen
     })
 
