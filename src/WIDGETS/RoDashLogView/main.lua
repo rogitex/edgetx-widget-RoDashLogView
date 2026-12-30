@@ -136,8 +136,8 @@ local function createScreens(widget)
     plot_screen.create({
         screen_width = zone.w,
         screen_height = zone.h,
-        column_count = 6,
-        row_count = 5,
+        column_count = 10,
+        row_count = 8,
         theme = active_theme
     })
 

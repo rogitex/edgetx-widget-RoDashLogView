@@ -4,6 +4,7 @@ local NAME = "LOG VIEW PLOT"
 
 --- LIBRARY'S
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
+local lib_view = loadScript("/WIDGETS/RoDashLogView/lib/lib_view_component.lua")()
 
 -- Interaction modes
 local MODE_NORMAL = 1
@@ -44,7 +45,29 @@ end
 ---
 local function drawHeader(widget)
 
-    -- nothing needed
+    -- First parameter
+    lib_view.headerView({
+        header_text = "RQly",
+        raster = lib_raster.getPosition(8, 2),
+        merge = { row = 0.9, column = 1.8 },
+        theme = theme
+    })
+
+    -- Second parameter
+    lib_view.headerView({
+        header_text = "1RSS",
+        raster = lib_raster.getPosition(8, 4),
+        merge = { row = 0.9, column = 1.8 },
+        theme = theme
+    })
+
+    -- Third parameter
+    lib_view.headerView({
+        header_text = "2RSS",
+        raster = lib_raster.getPosition(8, 6),
+        merge = { row = 0.9, column = 1.8 },
+        theme = theme
+    })
 
 end
 
