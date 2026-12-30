@@ -127,7 +127,10 @@ local function createScreens(widget)
         screen_height = zone.h,
         column_count = 6,
         row_count = 5,
-        theme = active_theme
+        theme = active_theme,
+        onFileSelected = function(widget)
+            screen_controller.set(2)
+        end
     })
 
     plot_screen.create({
@@ -184,7 +187,7 @@ local function createButtonCallbacks()
 
     ---
     --- Long press SW5
-    --- Selection -> Edit
+    --- Selection -> Confirm / Edit
     --- Edit -> Selection
     ---
     button_controller.setLongAction(constants.BUTTON_ACTION_PREVIOUS, function(widget)
@@ -192,7 +195,9 @@ local function createButtonCallbacks()
         if not screen then return end
 
         if screen.isSelecting and screen.isSelecting() then
-            if screen.startEditing then
+            if screen.confirmSelection then
+                screen.confirmSelection(widget)
+            elseif screen.startEditing then
                 screen.startEditing(widget)
             end
         elseif screen.isEditing and screen.isEditing() then
@@ -268,6 +273,11 @@ local function create(zone, options)
         -- Telemetry ID's
         tlmButtonNextId = nil,
         tlmButtonPreviousId = nil,
+
+        -- Selected log file
+        selectedLogFile = nil,
+        selectedLogFilename = nil,
+        selectedLogModel = nil,
 
         -- References
         settingsController = settings_controller,
