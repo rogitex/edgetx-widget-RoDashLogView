@@ -181,7 +181,7 @@ function SETTINGS.init(widget)
     if not data then
         return false
     end
-    local batt, alarm, color, border = string.match(
+    local color, border = string.match(
             data,
             "^%s*(%d+),(%d+)"
     )
