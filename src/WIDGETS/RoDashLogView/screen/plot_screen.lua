@@ -14,9 +14,23 @@ local MODE_EDIT = 3
 
 local mode = MODE_NORMAL
 local selectedItem = 1
+local selectedParameter = 1
 local ITEM_COUNT = 3
 
 local theme = {}
+
+-- Available telemetry parameters
+local availableParameters = {
+    "-",
+    "RQly",
+    "1RSS",
+    "2RSS",
+    "VBEC",
+    "VESC",
+    "TESC",
+    "TBEC",
+    "HRPM"
+}
 
 -- Chart configuration
 local CHART = {
@@ -27,24 +41,24 @@ local CHART = {
     samples = 41
 }
 
--- Demo signal configuration
+-- Plot parameter configuration
 local signals = {
     {
-        name = "RQly",
+        parameter = "RQly",
         color = nil,
         min = 0,
         max = 100,
         values = {}
     },
     {
-        name = "1RSS",
+        parameter = "1RSS",
         color = nil,
         min = -120,
         max = -40,
         values = {}
     },
     {
-        name = "2RSS",
+        parameter = "2RSS",
         color = nil,
         min = -120,
         max = -40,
@@ -86,16 +100,27 @@ local function normalize(value, min_value, max_value)
 end
 
 ---
+--- Get parameter index from available parameters
+---
+local function getParameterIndex(parameter)
+
+    for i, name in ipairs(availableParameters) do
+        if name == parameter then
+            return i
+        end
+    end
+
+    return 1
+end
+
+---
 --- Get background color for selectable parameter
 ---
 local function getColorSelectableItem(itemNumber)
-
-    if mode == MODE_SELECT and selectedItem == itemNumber then
-        return theme.colors.mild
+    if mode ~= MODE_NORMAL and selectedItem == itemNumber then
+        return mode == MODE_EDIT and theme.colors.medium or theme.colors.mild
     end
-
     return theme.colors.dark
-
 end
 
 ---
@@ -108,6 +133,17 @@ local function drawBackground(widget)
             widget.zone.w, widget.zone.h,
             theme.colors.dark
     )
+
+end
+
+---
+--- Get displayed parameter name
+---
+local function getParameterName(itemNumber)
+    if mode == MODE_EDIT and selectedItem == itemNumber then
+        return availableParameters[selectedParameter]
+    end
+    return signals[itemNumber].parameter
 
 end
 
@@ -146,9 +182,9 @@ local function drawHeader(widget)
 
     -- First parameter
     lib_view.headerView({
-        header_text = "RQly",
-        raster = lib_raster.getPosition(8, 2),
-        merge = { row = 0.9, column = 1.8 },
+        header_text = getParameterName(1),
+        raster = lib_raster.getPosition(8, 1),
+        merge = { row = 0.9, column = 3.9 },
         theme = theme,
         set_text_color = signals[1].color,
         set_background_color = getColorSelectableItem(1)
@@ -156,9 +192,9 @@ local function drawHeader(widget)
 
     -- Second parameter
     lib_view.headerView({
-        header_text = "1RSS",
-        raster = lib_raster.getPosition(8, 4),
-        merge = { row = 0.9, column = 1.8 },
+        header_text = getParameterName(2),
+        raster = lib_raster.getPosition(8, 5),
+        merge = { row = 0.9, column = 3.9 },
         theme = theme,
         set_text_color = signals[2].color,
         set_background_color = getColorSelectableItem(2)
@@ -166,9 +202,9 @@ local function drawHeader(widget)
 
     -- Third parameter
     lib_view.headerView({
-        header_text = "2RSS",
-        raster = lib_raster.getPosition(8, 6),
-        merge = { row = 0.9, column = 1.8 },
+        header_text = getParameterName(3),
+        raster = lib_raster.getPosition(8, 9),
+        merge = { row = 0.9, column = 3.9 },
         theme = theme,
         set_text_color = signals[3].color,
         set_background_color = getColorSelectableItem(3)
@@ -279,6 +315,43 @@ local function drawPlot()
 end
 
 ---
+--- Draw available parameter list
+---
+local function drawParameterList(widget)
+    local title = "SELECT PARAMETER"
+    local font = MIDSIZE + SHADOWED + theme.colors.bright
+    local startY = 48
+    local rowHeight = 25
+
+    lcd.drawText(
+            12, 12,
+            title,
+            font
+    )
+
+    for i, parameter in ipairs(availableParameters) do
+        local y = startY + (i - 1) * rowHeight
+        local background = theme.colors.dark
+        local textColor = theme.colors.light
+        if i == selectedParameter then
+            background = theme.colors.mild
+            textColor = theme.colors.bright
+        end
+
+        lcd.drawFilledRectangle(
+                12, y,
+                widget.zone.w - 24, rowHeight - 2,
+                background
+        )
+        lcd.drawText(
+                20, y + 3,
+                parameter,
+                SMLSIZE + SHADOWED + textColor
+        )
+    end
+end
+
+---
 --- Draw body
 ---
 local function drawBody(widget)
@@ -291,11 +364,9 @@ end
 --- Draw screen
 ---
 function PLOT_VIEW_SCREEN.draw(widget)
-
     drawBackground(widget)
     drawHeader(widget)
     drawBody(widget)
-
 end
 
 --------------------------------------------------------------------
@@ -323,7 +394,6 @@ end
 --- }
 ---
 function PLOT_VIEW_SCREEN.create(par)
-
     theme = par.theme
 
     -- Assign status colors
@@ -339,7 +409,6 @@ function PLOT_VIEW_SCREEN.create(par)
     })
 
     createDemoData()
-
 end
 
 ---
@@ -386,11 +455,11 @@ function PLOT_VIEW_SCREEN.startSelection()
 end
 
 ---
---- Confirm selected parameter
+--- Confirm selected parameter view
 ---
 function PLOT_VIEW_SCREEN.confirmSelection(widget)
     if mode == MODE_SELECT then
-        mode = MODE_NORMAL
+        PLOT_VIEW_SCREEN.startEditing()
     end
 end
 
@@ -402,19 +471,23 @@ function PLOT_VIEW_SCREEN.stopSelection()
 end
 
 ---
---- Enter edit mode
+--- Enter parameter edit mode
 ---
 function PLOT_VIEW_SCREEN.startEditing()
     if mode == MODE_SELECT then
+        selectedParameter = getParameterIndex(
+                signals[selectedItem].parameter
+        )
         mode = MODE_EDIT
     end
 end
 
 ---
---- Exit edit mode
+--- Exit edit mode and save selected parameter
 ---
 function PLOT_VIEW_SCREEN.stopEditing()
     if mode == MODE_EDIT then
+        signals[selectedItem].parameter = availableParameters[selectedParameter]
         mode = MODE_SELECT
     end
 end
@@ -435,19 +508,47 @@ function PLOT_VIEW_SCREEN.isEditing()
 end
 
 ---
---- Select next parameter
+--- Select next parameter view
 ---
 function PLOT_VIEW_SCREEN.selectNext()
-    if mode ~= MODE_SELECT then return end
+    if mode ~= MODE_SELECT then
+        return
+    end
+
     selectedItem = selectedItem % ITEM_COUNT + 1
 end
 
 ---
---- Select previous parameter
+--- Select previous parameter view
 ---
 function PLOT_VIEW_SCREEN.selectPrevious()
-    if mode ~= MODE_SELECT then return end
+    if mode ~= MODE_SELECT then
+        return
+    end
+
     selectedItem = (selectedItem - 2) % ITEM_COUNT + 1
+end
+
+---
+--- Adjust selected parameter forward
+---
+function PLOT_VIEW_SCREEN.adjust(widget)
+    if mode ~= MODE_EDIT then
+        return
+    end
+
+    selectedParameter = selectedParameter % #availableParameters + 1
+end
+
+---
+--- Adjust selected parameter backwards
+---
+function PLOT_VIEW_SCREEN.adjustPrevious(widget)
+    if mode ~= MODE_EDIT then
+        return
+    end
+
+    selectedParameter = (selectedParameter - 2) % #availableParameters + 1
 end
 
 return PLOT_VIEW_SCREEN
