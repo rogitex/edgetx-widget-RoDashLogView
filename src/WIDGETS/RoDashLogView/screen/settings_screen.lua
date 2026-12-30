@@ -337,4 +337,12 @@ function SETTINGS_SCREEN.isNormal()
     return mode == MODE_NORMAL
 end
 
+---
+--- Screen blur
+---
+function SETTINGS_SCREEN.onBlur()
+    SETTINGS_SCREEN.stopSelection()
+end
+
+
 return SETTINGS_SCREEN

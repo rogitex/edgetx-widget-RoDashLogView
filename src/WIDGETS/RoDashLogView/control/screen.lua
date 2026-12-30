@@ -48,6 +48,10 @@ function SCREEN.init(screens)
     SCREEN.list = screens or {}
     SCREEN.current = 1
 
+    if SCREEN.getActive() and SCREEN.getActive().onFocus then
+        SCREEN.getActive().onFocus()
+    end
+
 end
 
 ---
@@ -117,51 +121,59 @@ function SCREEN.draw(widget)
 
 end
 
+
+---
+--- Activate screen and forward lifecycle events
+--- Expected parameters:
+--- {
+---     screenNumber
+--- }
+---
+function SCREEN.set(screenNumber)
+    local total = #SCREEN.list
+    if total == 0 then
+        return
+    end
+    local previous = SCREEN.getActive()
+    local nextScreen = SCREEN.list[math.max(1, math.min(screenNumber, total))]
+
+    if previous == nextScreen then
+        return
+    end
+    if previous and previous.onBlur then
+        previous.onBlur()
+    end
+
+    SCREEN.current = math.max(1, math.min(screenNumber, total))
+
+    nextScreen = SCREEN.getActive()
+    if nextScreen and nextScreen.onFocus then
+        nextScreen.onFocus()
+    end
+end
+
 ---
 --- Go to next screen
 ---
 function SCREEN.next()
-
     local total = #SCREEN.list
-
     if total == 0 then return end
 
-    SCREEN.current = SCREEN.current % total + 1
-
+    SCREEN.set(SCREEN.current % total + 1)
 end
 
 ---
 --- Go to previous screen
 ---
 function SCREEN.previous()
-
     local total = #SCREEN.list
-
     if total == 0 then return end
 
-    SCREEN.current = SCREEN.current - 1
-
-    if SCREEN.current < 1 then
-        SCREEN.current = total
-    end
-
+    SCREEN.set((SCREEN.current - 2) % total + 1)
 end
 
----
---- Select specific screen
----
-function SCREEN.set(screenNumber)
 
-    local total = #SCREEN.list
 
-    if total == 0 then return end
-
-    SCREEN.current = math.max(
-            1,
-            math.min(screenNumber, total)
-    )
-
-end
 
 ---
 --- Get current screen index

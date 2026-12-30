@@ -6,6 +6,13 @@ local NAME = "LOG VIEWER FILES"
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
 local lib_view = loadScript("/WIDGETS/RoDashLogView/lib/lib_view_component.lua")()
 
+-- Interaction modes
+local MODE_NORMAL = 1
+local MODE_SELECT = 2
+local MODE_EDIT = 3
+
+local mode = MODE_NORMAL
+
 local theme = {}
 
 ---
@@ -138,6 +145,67 @@ end
 ---
 function LOG_FILE_VIEW_SCREEN.refresh(widget)
     -- nothing needed
+end
+
+---
+--- Screen focus
+---
+function LOG_FILE_VIEW_SCREEN.onFocus()
+    mode = MODE_NORMAL
+end
+
+---
+--- Screen blur
+---
+function LOG_FILE_VIEW_SCREEN.onBlur()
+    mode = MODE_NORMAL
+end
+
+---
+--- Enter selection mode
+---
+function LOG_FILE_VIEW_SCREEN.startSelection()
+    mode = MODE_SELECT
+end
+
+---
+--- Exit selection mode
+---
+function LOG_FILE_VIEW_SCREEN.stopSelection()
+    mode = MODE_NORMAL
+end
+
+---
+--- Enter edit mode
+---
+function LOG_FILE_VIEW_SCREEN.startEditing()
+    if mode == MODE_SELECT then
+        mode = MODE_EDIT
+    end
+end
+
+---
+--- Exit edit mode
+---
+function LOG_FILE_VIEW_SCREEN.stopEditing()
+    if mode == MODE_EDIT then
+        mode = MODE_SELECT
+    end
+end
+
+---
+--- State checks
+---
+function LOG_FILE_VIEW_SCREEN.isNormal()
+    return mode == MODE_NORMAL
+end
+
+function LOG_FILE_VIEW_SCREEN.isSelecting()
+    return mode == MODE_SELECT
+end
+
+function LOG_FILE_VIEW_SCREEN.isEditing()
+    return mode == MODE_EDIT
 end
 
 return LOG_FILE_VIEW_SCREEN

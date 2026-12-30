@@ -54,6 +54,13 @@ local active_theme = {
 }
 
 ---
+--- Get active screen
+---
+local function getActiveScreen()
+    return screen_controller.getActive()
+end
+
+---
 --- Load all missing telemetry ID's
 ---
 local function readTelemetryIds(widget)
@@ -149,90 +156,92 @@ local function createScreens(widget)
 end
 
 ---
----
+--- Create button callbacks
 ---
 local function createButtonCallbacks()
-    -- Initialize button controller
     button_controller.init()
 
     ---
-    --- Short press
-    --- Previous screen / previous item / previous value
+    --- Short press SW5
+    --- Previous screen / item / value
     ---
     button_controller.setAction(constants.BUTTON_ACTION_PREVIOUS, function(widget)
-        if screen_controller.getCurrentName() == settings_screen.getName() then
-            if settings_screen.isSelecting() then
-                -- Selection mode: previous setting
-                settings_screen.selectPrevious()
-            elseif settings_screen.isEditing() then
-                -- Edit mode: previous value
-                settings_screen.adjustPrevious(widget)
-            else
-                -- Normal mode: previous screen
-                screen_controller.previous()
+        local screen = getActiveScreen()
+        if not screen then return end
+
+        if screen.isSelecting and screen.isSelecting() then
+            if screen.selectPrevious then
+                screen.selectPrevious(widget)
+            end
+        elseif screen.isEditing and screen.isEditing() then
+            if screen.adjustPrevious then
+                screen.adjustPrevious(widget)
             end
         else
-            -- Normal mode: previous screen
             screen_controller.previous()
         end
     end)
 
     ---
-    --- Long press
-    --- Enter / exit edit mode
+    --- Long press SW5
+    --- Selection -> Edit
+    --- Edit -> Selection
     ---
     button_controller.setLongAction(constants.BUTTON_ACTION_PREVIOUS, function(widget)
-        if screen_controller.getCurrentName() ~= settings_screen.getName() then
-            return
-        end
-        if settings_screen.isSelecting() then
-            -- Selection -> Edit
-            settings_screen.startEditing()
-        elseif settings_screen.isEditing() then
-            -- Edit -> Selection
-            settings_screen.stopEditing()
+        local screen = getActiveScreen()
+        if not screen then return end
+
+        if screen.isSelecting and screen.isSelecting() then
+            if screen.startEditing then
+                screen.startEditing(widget)
+            end
+        elseif screen.isEditing and screen.isEditing() then
+            if screen.stopEditing then
+                screen.stopEditing(widget)
+            end
         end
     end)
 
     ---
-    --- Short press
-    --- Next screen / next item / next value
+    --- Short press SW6
+    --- Next screen / item / value
     ---
     button_controller.setAction(constants.BUTTON_ACTION_NEXT, function(widget)
-        if screen_controller.getCurrentName() == settings_screen.getName() then
-            if settings_screen.isSelecting() then
-                -- Selection mode: next setting
-                settings_screen.selectNext()
-            elseif settings_screen.isEditing() then
-                -- Edit mode: next value
-                settings_screen.adjust(widget)
-            else
-                -- Normal mode: next screen
-                screen_controller.next()
+        local screen = getActiveScreen()
+        if not screen then return end
+
+        if screen.isSelecting and screen.isSelecting() then
+            if screen.selectNext then
+                screen.selectNext(widget)
+            end
+        elseif screen.isEditing and screen.isEditing() then
+            if screen.adjust then
+                screen.adjust(widget)
             end
         else
-            -- Normal mode: next screen
             screen_controller.next()
         end
     end)
 
     ---
-    --- Long press
-    --- Enter selection / exit settings interaction
+    --- Long press SW6
+    --- Normal -> Selection
+    --- Selection / Edit -> Normal
     ---
     button_controller.setLongAction(constants.BUTTON_ACTION_NEXT, function(widget)
-        if screen_controller.getCurrentName() ~= settings_screen.getName() then
-            return
-        end
-        if settings_screen.isNormal() then
-            -- Normal -> Selection
-            settings_screen.startSelection()
-        elseif settings_screen.isSelecting() or settings_screen.isEditing() then
-            -- Selection or Edit -> Normal
-            settings_screen.stopSelection()
+        local screen = getActiveScreen()
+        if not screen then return end
+
+        if screen.isNormal and screen.isNormal() then
+            if screen.startSelection then
+                screen.startSelection(widget)
+            end
+        else
+            if screen.stopSelection then
+                screen.stopSelection(widget)
+            end
         end
     end)
-
 end
 
 -----------------------------------------------

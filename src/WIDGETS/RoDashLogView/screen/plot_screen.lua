@@ -5,6 +5,13 @@ local NAME = "LOG VIEW PLOT"
 --- LIBRARY'S
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
 
+-- Interaction modes
+local MODE_NORMAL = 1
+local MODE_SELECT = 2
+local MODE_EDIT = 3
+
+local mode = MODE_NORMAL
+
 local theme = {}
 
 ---
@@ -138,6 +145,67 @@ end
 ---
 function PLOT_VIEW_SCREEN.refresh(widget)
     -- nothing needed
+end
+
+---
+--- Screen focus
+---
+function PLOT_VIEW_SCREEN.onFocus()
+    mode = MODE_NORMAL
+end
+
+---
+--- Screen blur
+---
+function PLOT_VIEW_SCREEN.onBlur()
+    mode = MODE_NORMAL
+end
+
+---
+--- Enter selection mode
+---
+function PLOT_VIEW_SCREEN.startSelection()
+    mode = MODE_SELECT
+end
+
+---
+--- Exit selection mode
+---
+function PLOT_VIEW_SCREEN.stopSelection()
+    mode = MODE_NORMAL
+end
+
+---
+--- Enter edit mode
+---
+function PLOT_VIEW_SCREEN.startEditing()
+    if mode == MODE_SELECT then
+        mode = MODE_EDIT
+    end
+end
+
+---
+--- Exit edit mode
+---
+function PLOT_VIEW_SCREEN.stopEditing()
+    if mode == MODE_EDIT then
+        mode = MODE_SELECT
+    end
+end
+
+---
+--- State checks
+---
+function PLOT_VIEW_SCREEN.isNormal()
+    return mode == MODE_NORMAL
+end
+
+function PLOT_VIEW_SCREEN.isSelecting()
+    return mode == MODE_SELECT
+end
+
+function PLOT_VIEW_SCREEN.isEditing()
+    return mode == MODE_EDIT
 end
 
 return PLOT_VIEW_SCREEN
