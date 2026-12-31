@@ -474,6 +474,14 @@ local function drawHeader(widget)
         set_background_color = getColorSelectableItem(3)
     })
 
+    -- X-as changer
+    lib_view.headerView({
+        header_text = "T",
+        raster = lib_raster.getPosition(1, 9),
+        merge = { row = 0.9, column = 0.8 },
+        theme = theme
+    })
+
 end
 
 ---
