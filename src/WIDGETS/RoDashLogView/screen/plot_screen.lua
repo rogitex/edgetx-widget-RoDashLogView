@@ -6,6 +6,7 @@ local NAME = "LOG VIEW PLOT"
 
 --- LIBRARY'S
 local lib_telemetry = loadScript("/WIDGETS/RoDashLogView/lib/lib_telemetry_parameters.lua")()
+local plot_settings = loadScript("/WIDGETS/RoDashLogView/control/plot_settings.lua")()
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
 local lib_view = loadScript("/WIDGETS/RoDashLogView/lib/lib_view_component.lua")()
 
@@ -18,6 +19,8 @@ local mode = MODE_NORMAL
 local selectedItem = 1
 local ITEM_COUNT = 3
 
+local savedPlotSettings = nil
+local plotSettingsLoaded = false
 local selectedParameters = { 1, 1, 1 }
 local theme = {}
 
@@ -64,6 +67,37 @@ local signals = {
     }
 }
 
+
+---
+--- Load saved plot parameters
+---
+local function loadPlotParameters(widget)
+    if not widget.selectedLogFile then return end
+    if not plotSettingsLoaded then
+        plot_settings.init(widget)
+        savedPlotSettings = plot_settings.get(widget)
+        plotSettingsLoaded = savedPlotSettings ~= nil
+    end
+
+    if not savedPlotSettings then return end
+    for i = 1, ITEM_COUNT do
+        selectedParameters[i] = 1
+        signals[i].parameter = "-"
+        signals[i].column = nil
+
+        if savedPlotSettings[i] > 0 then
+            for index, parameter in ipairs(availableParameters) do
+                if parameter.index == savedPlotSettings[i] then
+                    selectedParameters[i] = index
+                    signals[i].parameter = parameter.name
+                    signals[i].column = parameter.index
+                    break
+                end
+            end
+        end
+    end
+end
+
 ---
 --- Update available telemetry parameters
 ---
@@ -107,8 +141,8 @@ local function updateAvailableParameters(widget)
     end
 
     loadedFilename = filename
+    loadPlotParameters(widget)
 end
-
 
 ---
 --- Initialize demo telemetry data
@@ -485,19 +519,27 @@ end
 ---
 --- Exit edit mode and save selected parameter
 ---
-function PLOT_VIEW_SCREEN.stopEditing()
+---
+--- Exit edit mode and save selected parameters
+---
+function PLOT_VIEW_SCREEN.stopEditing(widget)
+    if mode ~= MODE_EDIT then return end
 
-    if mode ~= MODE_EDIT then
-        return
-    end
-
-    local parameter = availableParameters[
-        selectedParameters[selectedItem]
-    ]
-
+    local parameter = availableParameters[selectedParameters[selectedItem]]
     if parameter then
         signals[selectedItem].parameter = parameter.name
         signals[selectedItem].column = parameter.index
+    end
+
+    local indexes = {}
+    for i = 1, ITEM_COUNT do
+        indexes[i] = signals[i].column or 0
+    end
+
+    if widget.selectedLogFile then
+        if plot_settings.set(widget, indexes) then
+            savedPlotSettings = indexes
+        end
     end
 
     mode = MODE_SELECT
