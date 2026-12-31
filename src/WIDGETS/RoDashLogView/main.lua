@@ -158,6 +158,7 @@ local function createScreens(widget)
 
 end
 
+
 ---
 --- Create button callbacks
 ---
@@ -166,13 +167,17 @@ local function createButtonCallbacks()
 
     ---
     --- Short press SW5
-    --- Previous screen / item / value
+    --- Previous screen / item / value / time
     ---
     button_controller.setAction(constants.BUTTON_ACTION_PREVIOUS, function(widget)
         local screen = getActiveScreen()
         if not screen then return end
 
-        if screen.isSelecting and screen.isSelecting() then
+        if screen.isTimeEditing and screen.isTimeEditing() then
+            if screen.moveTimePrevious then
+                screen.moveTimePrevious(widget)
+            end
+        elseif screen.isSelecting and screen.isSelecting() then
             if screen.selectPrevious then
                 screen.selectPrevious(widget)
             end
@@ -187,6 +192,8 @@ local function createButtonCallbacks()
 
     ---
     --- Long press SW5
+    --- Normal -> Time edit
+    --- Time edit -> Selection
     --- Selection -> Confirm / Edit
     --- Edit -> Selection
     ---
@@ -194,7 +201,15 @@ local function createButtonCallbacks()
         local screen = getActiveScreen()
         if not screen then return end
 
-        if screen.isSelecting and screen.isSelecting() then
+        if screen.isTimeEditing and screen.isTimeEditing() then
+            if screen.stopTimeEditing then
+                screen.stopTimeEditing()
+            end
+        elseif screen.isNormal and screen.isNormal() then
+            if screen.startTimeEditing then
+                screen.startTimeEditing()
+            end
+        elseif screen.isSelecting and screen.isSelecting() then
             if screen.confirmSelection then
                 screen.confirmSelection(widget)
             elseif screen.startEditing then
@@ -209,13 +224,17 @@ local function createButtonCallbacks()
 
     ---
     --- Short press SW6
-    --- Next screen / item / value
+    --- Next screen / item / value / time
     ---
     button_controller.setAction(constants.BUTTON_ACTION_NEXT, function(widget)
         local screen = getActiveScreen()
         if not screen then return end
 
-        if screen.isSelecting and screen.isSelecting() then
+        if screen.isTimeEditing and screen.isTimeEditing() then
+            if screen.moveTimeNext then
+                screen.moveTimeNext(widget)
+            end
+        elseif screen.isSelecting and screen.isSelecting() then
             if screen.selectNext then
                 screen.selectNext(widget)
             end
@@ -231,7 +250,7 @@ local function createButtonCallbacks()
     ---
     --- Long press SW6
     --- Normal -> Selection
-    --- Selection / Edit -> Normal
+    --- Selection / Edit / Time edit -> Normal
     ---
     button_controller.setLongAction(constants.BUTTON_ACTION_NEXT, function(widget)
         local screen = getActiveScreen()
@@ -248,6 +267,7 @@ local function createButtonCallbacks()
         end
     end)
 end
+
 
 -----------------------------------------------
 --- RM WIDGET FUNCTIONS

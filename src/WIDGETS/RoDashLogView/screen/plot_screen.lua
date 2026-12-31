@@ -60,10 +60,16 @@ local lib_view = loadScript("/WIDGETS/RoDashLogView/lib/lib_view_component.lua")
 local MODE_NORMAL = 1
 local MODE_SELECT = 2
 local MODE_EDIT = 3
+local MODE_TIME_EDIT = 4
 
 local mode = MODE_NORMAL
 local selectedItem = 1
 local ITEM_COUNT = 3
+
+-- Plot time navigation
+local TIME_WINDOW = 60000
+local TIME_STEP = 30000
+local timeOffset = 0
 
 local savedPlotSettings = nil
 local plotSettingsLoaded = false
@@ -312,18 +318,15 @@ local function updatePlotData()
     end
 end
 
-
-
-
 ---
 --- Load available telemetry parameters from the selected CSV file
 ---
 local function updateAvailableParameters(widget)
+    if filename ~= loadedFilename then
+        timeOffset = 0
+    end
 
-    local filename = widget.selectedLogFile
-
-    if filename == loadedFilename
-            and #availableParameters > 1 then
+    if filename == loadedFilename and #availableParameters > 1 then
         return
     end
 
@@ -374,6 +377,48 @@ local function normalize(value, min_value, max_value)
     return math.max(0, math.min(1, result))
 end
 
+
+---
+--- Format elapsed plot time as MM:SS or HH:MM:SS
+---
+local function formatPlotTime(milliseconds)
+    local totalSeconds = math.floor(milliseconds / 1000)
+    local hours = math.floor(totalSeconds / 3600)
+    local minutes = math.floor((totalSeconds % 3600) / 60)
+    local seconds = totalSeconds % 60
+
+    if hours > 0 then
+        return string.format("%d:%02d:%02d", hours, minutes, seconds)
+    end
+
+    return string.format("%02d:%02d", minutes, seconds)
+end
+
+---
+--- Get maximum available plot time offset
+---
+local function getMaxTimeOffset()
+    if #plotTimes < 2 then return 0 end
+    return math.max(
+            0,
+            plotTimes[#plotTimes] - plotTimes[1] - TIME_WINDOW
+    )
+end
+
+---
+--- Move visible plot time window
+---
+local function moveTime(direction)
+    if mode ~= MODE_TIME_EDIT then return end
+    timeOffset = math.max(
+            0,
+            math.min(
+                    getMaxTimeOffset(),
+                    timeOffset + direction * TIME_STEP
+            )
+    )
+end
+
 ---
 --- Get the displayed parameter name for a plot item
 ---
@@ -395,7 +440,7 @@ end
 --- Get background color for the currently selectable plot item
 ---
 local function getColorSelectableItem(itemNumber)
-    if mode ~= MODE_NORMAL and selectedItem == itemNumber then
+    if (mode == MODE_SELECT or mode == MODE_EDIT) and selectedItem == itemNumber then
         return mode == MODE_EDIT and theme.colors.medium or theme.colors.mild
     end
     return theme.colors.dark
@@ -438,10 +483,18 @@ local function drawHeader(widget)
             font
     )
 
+    local timeLabel =
+    formatPlotTime(timeOffset) .. "-" ..
+            formatPlotTime(timeOffset + TIME_WINDOW)
+
+    local timeColor = mode == MODE_TIME_EDIT
+            and theme.status_colors.status_yellow
+            or theme.colors.light
+
     lcd.drawText(
             widget.zone.w - 85, 10,
-            "60 SEC",
-            SMLSIZE + SHADOWED + theme.colors.light
+            timeLabel,
+            SMLSIZE + SHADOWED + timeColor
     )
 
     -- First parameter
@@ -474,18 +527,22 @@ local function drawHeader(widget)
         set_background_color = getColorSelectableItem(3)
     })
 
-    -- X-as changer
+    -- X-axis changer
     lib_view.headerView({
         header_text = "T",
         raster = lib_raster.getPosition(1, 9),
         merge = { row = 0.9, column = 0.8 },
-        theme = theme
+        theme = theme,
+        set_text_color = theme.colors.bright,
+        set_background_color = mode == MODE_TIME_EDIT
+                and theme.colors.medium
+                or theme.colors.dark
     })
 
 end
 
 ---
---- Draw chart grid, individual value scales and time axis
+--- Draw chart grid, individual value scales and dynamic time axis
 ---
 local function drawGrid()
     local c = CHART
@@ -527,21 +584,45 @@ local function drawGrid()
         )
     end
 
-    -- Time axis (0 to 60 seconds)
-    local labels = { "0", "12", "24", "36", "48", "60s" }
+    -- Dynamic time axis
     for i = 0, 5 do
         local x = c.x + i * c.w / 5
+        local elapsed = timeOffset + i * TIME_WINDOW / 5
+        local label = formatPlotTime(elapsed)
+        local font = SMLSIZE + SHADOWED + theme.colors.light
+        local textWidth = lcd.sizeText(label, font)
         lcd.drawText(
-                x - 10,
+                x - textWidth / 2,
                 c.y + c.h + 3,
-                labels[i + 1],
-                SMLSIZE + SHADOWED + theme.colors.light
+                label,
+                font
         )
     end
 end
 
+
 ---
---- Draw telemetry signal within the first 60 seconds
+--- Find first telemetry sample at or after requested time
+---
+local function findTimeIndex(targetTime, count)
+    local low = 1
+    local high = count + 1
+
+    while low < high do
+        local middle = math.floor((low + high) / 2)
+
+        if middle <= count and plotTimes[middle] < targetTime then
+            low = middle + 1
+        else
+            high = middle
+        end
+    end
+
+    return low
+end
+
+---
+--- Draw telemetry signal within selected time window
 ---
 local function drawSignal(signal)
     local chart = CHART
@@ -549,32 +630,33 @@ local function drawSignal(signal)
     local count = math.min(#values, #plotTimes)
 
     if count < 2 then return end
-    local startTime = plotTimes[1]
-    local visibleCount = 1
 
-    -- Find samples within the first 60 seconds
-    while visibleCount < count
-            and plotTimes[visibleCount + 1] - startTime <= 60000 do
-        visibleCount = visibleCount + 1
-    end
+    local windowStart = plotTimes[1] + timeOffset
+    local windowEnd = windowStart + TIME_WINDOW
 
-    if visibleCount < 2 then return end
+    -- Find visible sample range
+    local firstIndex = findTimeIndex(windowStart, count)
+    local lastIndex = findTimeIndex(windowEnd + 1, count) - 1
 
-    -- Limit drawing to chart resolution
+    if firstIndex >= lastIndex or firstIndex > count then return end
+
+    local visibleCount = lastIndex - firstIndex + 1
     local samples = math.min(visibleCount, chart.w + 1)
     local axisMin = signal.axisMin or signal.min
     local axisMax = signal.axisMax or signal.max
 
-    local index = 1
+    -- Draw visible samples
+    local index = firstIndex
     local n1 = normalize(values[index], axisMin, axisMax)
-    local x1 = chart.x
+    local x1 = chart.x + (plotTimes[index] - windowStart) / TIME_WINDOW * chart.w
     local y1 = chart.y + chart.h - n1 * chart.h
 
     for i = 2, samples do
-        index = math.floor((i - 1) * (visibleCount - 1) / (samples - 1)) + 1
+        index = firstIndex + math.floor(
+                (i - 1) * (visibleCount - 1) / (samples - 1)
+        )
         local n2 = normalize(values[index], axisMin, axisMax)
-        local elapsed = plotTimes[index] - startTime
-        local x2 = chart.x + elapsed / 60000 * chart.w
+        local x2 = chart.x + (plotTimes[index] - windowStart) / TIME_WINDOW * chart.w
         local y2 = chart.y + chart.h - n2 * chart.h
         lcd.drawLine(
                 x1, y1,
@@ -582,6 +664,7 @@ local function drawSignal(signal)
                 SOLID,
                 signal.color
         )
+
         x1 = x2
         y1 = y2
     end
@@ -844,5 +927,43 @@ function PLOT_VIEW_SCREEN.adjustPrevious(widget)
     selectedParameters[selectedItem] =
     (selectedParameters[selectedItem] - 2) % total + 1
 end
+
+---
+--- Enter time navigation mode
+---
+function PLOT_VIEW_SCREEN.startTimeEditing()
+    if mode ~= MODE_NORMAL then return end
+    mode = MODE_TIME_EDIT
+end
+
+---
+--- Exit time navigation mode and return to selection
+---
+function PLOT_VIEW_SCREEN.stopTimeEditing()
+    if mode ~= MODE_TIME_EDIT then return end
+    mode = MODE_SELECT
+end
+
+---
+--- Move plot time backwards
+---
+function PLOT_VIEW_SCREEN.moveTimePrevious()
+    moveTime(-1)
+end
+
+---
+--- Move plot time forwards
+---
+function PLOT_VIEW_SCREEN.moveTimeNext()
+    moveTime(1)
+end
+
+---
+--- Check time navigation mode
+---
+function PLOT_VIEW_SCREEN.isTimeEditing()
+    return mode == MODE_TIME_EDIT
+end
+
 
 return PLOT_VIEW_SCREEN
