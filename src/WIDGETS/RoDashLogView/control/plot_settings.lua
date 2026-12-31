@@ -4,19 +4,43 @@ local PLOT_SETTINGS = {}
 --[[
 PLOT SETTINGS CONTROLLER
 
-Purpose: Manage persistent plot parameter settings.
+Purpose:
+    Manage persistent telemetry plot parameter selections.
 
 Storage:
     /WIDGETS/RoDashLogView/_app_config/
 
-Each EdgeTX transmitter model profile gets its own plot settings file.
-Three telemetry parameter indexes are stored together.
+Configuration:
+    Each EdgeTX transmitter model profile has its own configuration file.
+
+    File naming:
+        plot_settings_<transmitter_model>.cfg
+
+    The configuration stores three telemetry parameter indexes.
+    All three indexes are saved together to keep the plot configuration
+    consistent.
+
+    Parameter indexes refer to the telemetry parameters available
+    from the selected CSV header.
+
+    The configuration is model-profile based, not CSV-file based.
+
+Default behavior:
+    When no configuration file exists, all three parameters default
+    to index 0.
 
 Available functions:
     init(widget)
+        Initialize and load the model profile configuration.
+
     get(widget)
+        Return the currently loaded plot settings.
+
     save(widget)
+        Save all three parameter indexes.
+
     set(widget, indexes)
+        Update and persist all three parameter indexes.
 ]]
 
 --- Constants
@@ -24,7 +48,7 @@ local ROOT_PATH = "/WIDGETS/RoDashLogView/"
 local SETTINGS_PATH = ROOT_PATH .. "_app_config/"
 
 ---
---- Get settings filename based on EdgeTX model profile
+--- Get settings filename based on EdgeTX transmitter model profile
 ---
 local function getProfilePath()
     local info = model.getInfo()
@@ -38,7 +62,7 @@ local function getProfilePath()
 end
 
 ---
---- Create settings directory
+--- Create settings directory when it does not exist
 ---
 local function ensureSettingsDirectory()
     if fstat(SETTINGS_PATH) then return true end
@@ -48,21 +72,21 @@ local function ensureSettingsDirectory()
 end
 
 ---
---- Validate parameter index
+--- Validate telemetry parameter index
 ---
 local function validIndex(value)
     return value and value >= 0 and value == math.floor(value)
 end
 
 ---
---- Get plot settings
+--- Get currently loaded plot settings
 ---
 function PLOT_SETTINGS.get(widget)
     return widget.plotSettings
 end
 
 ---
---- Save plot settings
+--- Save all three plot parameter indexes to the configuration file
 ---
 function PLOT_SETTINGS.save(widget)
     if not widget.plotSettingsFile or not widget.plotSettings then
@@ -86,7 +110,7 @@ function PLOT_SETTINGS.save(widget)
 end
 
 ---
---- Initialize and load plot settings
+--- Initialize plot settings and load the transmitter model configuration
 ---
 function PLOT_SETTINGS.init(widget)
     widget.plotSettings = { 0, 0, 0 }
@@ -118,7 +142,7 @@ function PLOT_SETTINGS.init(widget)
 end
 
 ---
---- Update and save all three plot settings
+--- Update all three plot parameter indexes and save the configuration
 ---
 function PLOT_SETTINGS.set(widget, indexes)
     if not widget.plotSettings or not indexes then return false end
