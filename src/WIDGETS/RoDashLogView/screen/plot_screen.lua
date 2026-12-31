@@ -69,12 +69,16 @@ local savedPlotSettings = nil
 local plotSettingsLoaded = false
 local selectedParameters = { 1, 1, 1 }
 local theme = {}
+local plotTimes = {}
 
 -- Available telemetry parameters
 local availableParameters = {
     { name = "-" }
 }
+
 local loadedFilename = nil
+local telemetryReader = nil
+local plotDataReady = false
 
 -- Chart configuration
 local CHART = {
@@ -93,7 +97,8 @@ local signals = {
         color = nil,
         min = 0,
         max = 100,
-        values = {}
+        values = {},
+        data = {}
     },
     {
         parameter = "-",
@@ -101,7 +106,8 @@ local signals = {
         color = nil,
         min = -120,
         max = -40,
-        values = {}
+        values = {},
+        data = {}
     },
     {
         parameter = "-",
@@ -109,7 +115,8 @@ local signals = {
         color = nil,
         min = -120,
         max = -40,
-        values = {}
+        values = {},
+        data = {}
     }
 }
 
@@ -145,6 +152,114 @@ local function loadPlotParameters(widget)
 end
 
 ---
+--- Update automatic signal scale with new telemetry value
+---
+local function updateSignalScale(signal, value)
+    if signal.dataMin == nil or value < signal.dataMin then
+        signal.dataMin = value
+    end
+
+    if signal.dataMax == nil or value > signal.dataMax then
+        signal.dataMax = value
+    end
+
+    local range = signal.dataMax - signal.dataMin
+    local margin = range > 0 and range * 0.1 or math.max(math.abs(signal.dataMin) * 0.1, 1)
+
+    signal.min = signal.dataMin - margin
+    signal.max = signal.dataMax + margin
+end
+
+---
+--- Load selected telemetry parameter data from CSV file
+---
+
+---
+--- Close active telemetry data reader
+---
+local function closePlotDataReader()
+    if telemetryReader then
+        lib_telemetry.closeTelemetryRead(telemetryReader)
+        telemetryReader = nil
+    end
+end
+
+---
+--- Start incremental telemetry data reading
+---
+local function loadPlotData(widget)
+    closePlotDataReader()
+    plotDataReady = false
+    plotTimes = {}
+
+    for i = 1, ITEM_COUNT do
+        signals[i].data = {}
+        signals[i].dataMin = nil
+        signals[i].dataMax = nil
+    end
+
+    if not widget.selectedLogFile then
+        plotDataReady = true
+        return
+    end
+
+    local reader, err = lib_telemetry.startTelemetryRead({
+        filename = widget.selectedLogFile,
+        parameters = {
+            signals[1].column or 0,
+            signals[2].column or 0,
+            signals[3].column or 0
+        }
+    })
+
+    if not reader then
+        plotDataReady = true
+        return
+    end
+
+    telemetryReader = reader
+end
+
+---
+--- Append next telemetry data chunk to plot
+---
+local function updatePlotData()
+    if not telemetryReader then return end
+
+    local done, err = lib_telemetry.readTelemetryChunk(telemetryReader)
+    if err then
+        closePlotDataReader()
+        plotDataReady = true
+        return
+    end
+
+    for _, time in ipairs(telemetryReader.times) do
+        plotTimes[#plotTimes + 1] = time
+    end
+
+    for i = 1, ITEM_COUNT do
+        local batch = telemetryReader.batch[i]
+        local data = signals[i].data
+        local startIndex = #data
+        for j, value in ipairs(batch) do
+            data[#data + 1] = value
+            local time = plotTimes[startIndex + j]
+            if time and time - plotTimes[1] <= 60000 then
+                updateSignalScale(signals[i], value)
+            end
+        end
+    end
+
+    if done then
+        telemetryReader = nil
+        plotDataReady = true
+    end
+end
+
+
+
+
+---
 --- Load available telemetry parameters from the selected CSV file
 ---
 local function updateAvailableParameters(widget)
@@ -156,10 +271,14 @@ local function updateAvailableParameters(widget)
         return
     end
 
+    closePlotDataReader()
+    plotDataReady = true
+
     availableParameters = { { name = "-" } }
     for _, signal in ipairs(signals) do
         signal.parameter = "-"
         signal.column = nil
+        signal.data = {}
     end
 
     selectedParameters = { 1, 1, 1 }
@@ -188,27 +307,7 @@ local function updateAvailableParameters(widget)
 
     loadedFilename = filename
     loadPlotParameters(widget)
-end
-
----
---- Initialize demo telemetry data for plot rendering
----
-local function createDemoData()
-    for i = 1, CHART.samples do
-        local t = i - 1
-
-        -- Link quality
-        signals[1].values[i] =
-        88 + math.sin(t * 0.32) * 8 + math.sin(t * 0.85) * 3
-
-        -- Receiver 1 signal strength
-        signals[2].values[i] =
-        -72 + math.sin(t * 0.38) * 12 + math.sin(t * 0.95) * 4
-
-        -- Receiver 2 signal strength
-        signals[3].values[i] =
-        -81 + math.sin(t * 0.30) * 15 + math.sin(t * 0.72) * 5
-    end
+    loadPlotData(widget)
 end
 
 ---
@@ -376,20 +475,39 @@ local function drawGrid()
 end
 
 ---
---- Draw telemetry signal within the chart
+--- Draw telemetry signal within the first 60 seconds
 ---
 local function drawSignal(signal)
-    local c = CHART
+    local chart = CHART
+    local values = signal.data
+    local count = math.min(#values, #plotTimes)
+    if count < 2 then return end
 
-    for i = 1, CHART.samples - 1 do
-        local n1 = normalize(signal.values[i], signal.min, signal.max)
-        local n2 = normalize(signal.values[i + 1], signal.min, signal.max)
+    local startTime = plotTimes[1]
+    local visibleCount = 1
 
-        local x1 = c.x + (i - 1) * c.w / (CHART.samples - 1)
-        local x2 = c.x + i * c.w / (CHART.samples - 1)
+    -- Find samples within the first 60 seconds
+    while visibleCount < count
+            and plotTimes[visibleCount + 1] - startTime <= 60000 do
+        visibleCount = visibleCount + 1
+    end
 
-        local y1 = c.y + c.h - n1 * c.h
-        local y2 = c.y + c.h - n2 * c.h
+    if visibleCount < 2 then return end
+
+    -- Limit drawing to chart resolution
+    local samples = math.min(visibleCount, chart.w + 1)
+    local previousIndex = 1
+
+    local n1 = normalize(values[previousIndex], signal.min, signal.max)
+    local x1 = chart.x
+    local y1 = chart.y + chart.h - n1 * chart.h
+
+    for i = 2, samples do
+        local index = math.floor((i - 1) * (visibleCount - 1) / (samples - 1)) + 1
+        local n2 = normalize(values[index], signal.min, signal.max)
+        local elapsed = plotTimes[index] - startTime
+        local x2 = chart.x + elapsed / 60000 * chart.w
+        local y2 = chart.y + chart.h - n2 * chart.h
 
         lcd.drawLine(
                 x1, y1,
@@ -397,8 +515,12 @@ local function drawSignal(signal)
                 SOLID,
                 signal.color
         )
+
+        x1 = x2
+        y1 = y2
     end
 end
+
 
 ---
 --- Draw chart grid and all telemetry signals
@@ -473,7 +595,6 @@ function PLOT_VIEW_SCREEN.create(par)
         rows = par.row_count
     })
 
-    createDemoData()
 end
 
 ---
@@ -495,6 +616,12 @@ end
 ---
 function PLOT_VIEW_SCREEN.refresh(widget)
     updateAvailableParameters(widget)
+
+    if not telemetryReader and not plotDataReady and widget.selectedLogFile then
+        loadPlotData(widget)
+    end
+
+    updatePlotData()
 end
 
 ---
@@ -510,6 +637,11 @@ end
 ---
 function PLOT_VIEW_SCREEN.onBlur()
     mode = MODE_NORMAL
+
+    if telemetryReader then
+        closePlotDataReader()
+        plotDataReady = false
+    end
 end
 
 ---
@@ -584,11 +716,11 @@ function PLOT_VIEW_SCREEN.stopEditing(widget)
         if plot_settings.set(widget, indexes) then
             savedPlotSettings = indexes
         end
+        loadPlotData(widget)
     end
 
     mode = MODE_SELECT
 end
-
 ---
 --- State checks
 ---
