@@ -83,133 +83,6 @@ function TELEMETRY_PARAMETERS.getTelemetryParameters(par)
 end
 
 ---
---- Read selected telemetry parameter data from CSV file
----
---- Expected parameters:
----
---- {
----     filename = "/path/to/log.csv",
----     parameters = { 3, 7, 12 }
---- }
----
---- Returns:
----
---- {
----     [1] = { ... },
----     [2] = { ... },
----     [3] = { ... }
---- }
----
-function TELEMETRY_PARAMETERS.getTelemetryData(par)
-    local data = { {}, {}, {} }
-    if not par or not par.filename then
-        return data, "NO FILENAME"
-    end
-
-    -- Prepare selected parameters
-    local selectedColumns = {}
-    local maxIndex = 0
-
-    for i = 1, 3 do
-        local parameter = par.parameters and par.parameters[i]
-        local index = type(parameter) == "table" and parameter.index or parameter
-        index = tonumber(index)
-
-        if index and index > 0 then
-            selectedColumns[index] = selectedColumns[index] or {}
-            selectedColumns[index][#selectedColumns[index] + 1] = i
-            maxIndex = math.max(maxIndex, index)
-        end
-    end
-
-    if maxIndex == 0 then return data end
-
-    local file = io.open(par.filename, "r")
-    if not file then
-        return data, "OPEN FAILED"
-    end
-
-    -- Find end of CSV header
-    local header = io.read(file, 512)
-    if not header or #header == 0 then
-        io.close(file)
-        return data, "EMPTY FILE"
-    end
-
-    local newline = string.find(header, "\n", 1, true)
-    local headerBytes = #header
-
-    while not newline do
-        local chunk = io.read(file, 512)
-        if not chunk or #chunk == 0 then
-            io.close(file)
-            return data, "INVALID HEADER"
-        end
-
-        local position = string.find(chunk, "\n", 1, true)
-        if position then
-            newline = headerBytes + position
-        else
-            headerBytes = headerBytes + #chunk
-        end
-    end
-
-    -- Seek to CSV data
-    if io.seek(file, newline) ~= 0 then
-        io.close(file)
-        return data, "SEEK FAILED"
-    end
-
-    -- Process one CSV line
-    local function processLine(line)
-        line = string.gsub(line, "\r", "")
-        local position = 1
-
-        for column = 1, maxIndex do
-            local separator = string.find(line, ",", position, true) or (#line + 1)
-            local slots = selectedColumns[column]
-
-            if slots then
-                local value = tonumber(string.sub(line, position, separator - 1))
-                if value then
-                    for _, slot in ipairs(slots) do
-                        data[slot][#data[slot] + 1] = value
-                    end
-                end
-            end
-
-            if separator > #line then break end
-            position = separator + 1
-        end
-    end
-
-    -- Read CSV data in blocks
-    local buffer = ""
-    while true do
-        local chunk = io.read(file, 512)
-        if not chunk or #chunk == 0 then break end
-
-        buffer = buffer .. chunk
-
-        while true do
-            local finish = string.find(buffer, "\n", 1, true)
-            if not finish then break end
-
-            processLine(string.sub(buffer, 1, finish - 1))
-            buffer = string.sub(buffer, finish + 1)
-        end
-    end
-
-    -- Process remaining data
-    if #buffer > 0 then
-        processLine(buffer)
-    end
-
-    io.close(file)
-    return data
-end
-
----
 --- Start incremental telemetry data reading
 ---
 --- Expected parameters:
@@ -270,7 +143,7 @@ function TELEMETRY_PARAMETERS.startTelemetryRead(par)
     end
 
     -- Find end of CSV header
-    local header = io.read(file, 32)
+    local header = io.read(file, 64)
     if not header or #header == 0 then
         io.close(file)
         return nil, "EMPTY FILE"
@@ -280,7 +153,7 @@ function TELEMETRY_PARAMETERS.startTelemetryRead(par)
     local headerBytes = #header
 
     while not newline do
-        local chunk = io.read(file, 32)
+        local chunk = io.read(file, 64)
         if not chunk or #chunk == 0 then
             io.close(file)
             return nil, "INVALID HEADER"
@@ -301,8 +174,6 @@ function TELEMETRY_PARAMETERS.startTelemetryRead(par)
     end
 
     reader.file = file
-
-
     -- Process one CSV line
     reader.processLine = function(line)
         line = string.gsub(line, "\r", "")
@@ -367,7 +238,7 @@ function TELEMETRY_PARAMETERS.readTelemetryChunk(reader)
     reader.times = {}
     local processed = 0
 
-    while processed < 10 do
+    while processed < 2 do
         local newline = string.find(reader.buffer, "\n", 1, true)
 
         if newline then
@@ -383,7 +254,7 @@ function TELEMETRY_PARAMETERS.readTelemetryChunk(reader)
             TELEMETRY_PARAMETERS.closeTelemetryRead(reader)
             return true
         else
-            local chunk = io.read(reader.file, 128)
+            local chunk = io.read(reader.file, 64)
 
             if not chunk or #chunk == 0 then
                 reader.eof = true
@@ -395,7 +266,6 @@ function TELEMETRY_PARAMETERS.readTelemetryChunk(reader)
 
     return false
 end
-
 
 ---
 --- Close telemetry data reader
@@ -410,8 +280,5 @@ function TELEMETRY_PARAMETERS.closeTelemetryRead(reader)
 
     reader.done = true
 end
-
-
-
 
 return TELEMETRY_PARAMETERS
