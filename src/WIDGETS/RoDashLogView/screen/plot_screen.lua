@@ -1,6 +1,52 @@
 
 local PLOT_VIEW_SCREEN = {}
 
+--[[
+PLOT VIEW SCREEN
+
+Purpose:
+    Display telemetry plots from the selected EdgeTX log file.
+
+Features:
+    - Display three telemetry parameter plots.
+    - Select and configure three telemetry parameters.
+    - Navigate between parameter selections using the screen controls.
+    - Persist selected parameters through the plot settings controller.
+    - Restore saved parameters when entering the plot screen.
+
+Parameter handling:
+    Available telemetry parameters are loaded from the CSV header
+    of the selected log file.
+
+    Each plot parameter is identified by its CSV column index.
+    A parameter index of 0 represents an empty selection ("-").
+
+Settings:
+    Plot configuration is managed by plot_settings.lua.
+
+    Settings are stored per EdgeTX transmitter model profile,
+    independently of the selected CSV log file.
+
+Interaction modes:
+    MODE_NORMAL
+        Normal plot display.
+
+    MODE_SELECT
+        Select one of the three plot parameters.
+
+    MODE_EDIT
+        Browse available telemetry parameters for the selected plot.
+
+Screen interface:
+    create(par)
+    draw(widget)
+    refresh(widget)
+    reset(widget)
+    getName()
+    onFocus()
+    onBlur()
+]]
+
 local NAME = "LOG VIEW PLOT"
 
 
@@ -69,7 +115,7 @@ local signals = {
 
 
 ---
---- Load saved plot parameters
+--- Restore saved plot parameters from the transmitter model configuration
 ---
 local function loadPlotParameters(widget)
     if not widget.selectedLogFile then return end
@@ -99,7 +145,7 @@ local function loadPlotParameters(widget)
 end
 
 ---
---- Update available telemetry parameters
+--- Load available telemetry parameters from the selected CSV file
 ---
 local function updateAvailableParameters(widget)
 
@@ -145,7 +191,7 @@ local function updateAvailableParameters(widget)
 end
 
 ---
---- Initialize demo telemetry data
+--- Initialize demo telemetry data for plot rendering
 ---
 local function createDemoData()
     for i = 1, CHART.samples do
@@ -174,7 +220,7 @@ local function normalize(value, min_value, max_value)
 end
 
 ---
---- Get parameter index from available parameters
+--- Get the displayed parameter name for a plot item
 ---
 local function getParameterName(itemNumber)
 
@@ -191,7 +237,7 @@ end
 
 
 ---
---- Get background color for selectable parameter
+--- Get background color for the currently selectable plot item
 ---
 local function getColorSelectableItem(itemNumber)
     if mode ~= MODE_NORMAL and selectedItem == itemNumber then
@@ -201,7 +247,7 @@ local function getColorSelectableItem(itemNumber)
 end
 
 ---
---- Draw background
+--- Draw plot screen background
 ---
 local function drawBackground(widget)
     lcd.drawFilledRectangle(
@@ -212,7 +258,7 @@ local function drawBackground(widget)
 end
 
 ---
---- Draw header components
+--- Draw plot header and parameter selection components
 ---
 local function drawHeader(widget)
     local filename = widget.selectedLogFilename or NAME
@@ -276,21 +322,19 @@ local function drawHeader(widget)
 end
 
 ---
---- Draw chart grid and scales
+--- Draw chart grid, value scales and time axis
 ---
 local function drawGrid()
     local c = CHART
 
-    -- Horizontal grid and left scale (RQly)
+    -- Horizontal grid and left scale
     for i = 0, 4 do
         local y = c.y + i * c.h / 4
-
         lcd.drawLine(
                 c.x, y,
                 c.x + c.w, y,
                 SOLID + theme.colors.medium
         )
-
         lcd.drawText(
                 7, y - 5,
                 tostring(100 - i * 25),
@@ -298,10 +342,9 @@ local function drawGrid()
         )
     end
 
-    -- Right scale (RSSI)
+    -- Right scale
     for i = 0, 4 do
         local y = c.y + i * c.h / 4
-
         lcd.drawText(
                 c.x + c.w + 3, y - 5,
                 tostring(-40 - i * 20),
@@ -312,7 +355,6 @@ local function drawGrid()
     -- Vertical grid
     for i = 0, 5 do
         local x = c.x + i * c.w / 5
-
         lcd.drawLine(
                 x, c.y,
                 x, c.y + c.h,
@@ -322,10 +364,8 @@ local function drawGrid()
 
     -- Time axis (0 to 60 seconds)
     local labels = { "0", "12", "24", "36", "48", "60s" }
-
     for i = 0, 5 do
         local x = c.x + i * c.w / 5
-
         lcd.drawText(
                 x - 10,
                 c.y + c.h + 3,
@@ -336,7 +376,7 @@ local function drawGrid()
 end
 
 ---
---- Draw telemetry signal
+--- Draw telemetry signal within the chart
 ---
 local function drawSignal(signal)
     local c = CHART
@@ -361,7 +401,7 @@ local function drawSignal(signal)
 end
 
 ---
---- Draw plot components
+--- Draw chart grid and all telemetry signals
 ---
 local function drawPlot()
     drawGrid()
@@ -372,7 +412,7 @@ local function drawPlot()
 end
 
 ---
---- Draw body
+--- Draw plot screen body
 ---
 local function drawBody(widget)
     drawPlot()
@@ -391,16 +431,23 @@ end
 --- SCREEN INTERFACE SECTION
 --------------------------------------------------------------------
 ---
---- Expected screen functions:
----     - create(par)
----     - refresh(widget)
----     - reset(widget)
----     - getName()
+--- Screen lifecycle functions:
+---     create(par)       Initialize screen resources and theme.
+---     draw(widget)      Draw the complete plot screen.
+---     refresh(widget)   Update available telemetry parameters.
+---     reset(widget)     Reset screen interaction state.
+---     getName()         Return screen name.
+---
+--- Screen interaction functions:
+---     onFocus()         Called when the screen receives focus.
+---     onBlur()          Called when the screen loses focus.
 ---
 --------------------------------------------------------------------
 
 ---
---- This function MUST be called one time in the create function of main!
+--- Initialize plot screen
+---
+--- This function MUST be called one time from main.
 ---
 --- Expected parameters:
 --- {
@@ -490,7 +537,7 @@ function PLOT_VIEW_SCREEN.stopSelection()
 end
 
 ---
---- Get parameter index by parameter name
+--- Get available parameter position by CSV column index
 ---
 local function getParameterIndex(parameterName)
 
@@ -516,9 +563,6 @@ function PLOT_VIEW_SCREEN.startEditing()
     mode = MODE_EDIT
 end
 
----
---- Exit edit mode and save selected parameter
----
 ---
 --- Exit edit mode and save selected parameters
 ---
