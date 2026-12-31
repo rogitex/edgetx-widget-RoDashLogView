@@ -3,7 +3,9 @@ local PLOT_VIEW_SCREEN = {}
 
 local NAME = "LOG VIEW PLOT"
 
+
 --- LIBRARY'S
+local lib_telemetry = loadScript("/WIDGETS/RoDashLogView/lib/lib_telemetry_parameters.lua")()
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
 local lib_view = loadScript("/WIDGETS/RoDashLogView/lib/lib_view_component.lua")()
 
@@ -14,23 +16,16 @@ local MODE_EDIT = 3
 
 local mode = MODE_NORMAL
 local selectedItem = 1
-local selectedParameter = 1
 local ITEM_COUNT = 3
 
+local selectedParameters = { 1, 1, 1 }
 local theme = {}
 
 -- Available telemetry parameters
 local availableParameters = {
-    "-",
-    "RQly",
-    "1RSS",
-    "2RSS",
-    "VBEC",
-    "VESC",
-    "TESC",
-    "TBEC",
-    "HRPM"
+    { name = "-" }
 }
+local loadedFilename = nil
 
 -- Chart configuration
 local CHART = {
@@ -44,21 +39,24 @@ local CHART = {
 -- Plot parameter configuration
 local signals = {
     {
-        parameter = "RQly",
+        parameter = "-",
+        column = nil,
         color = nil,
         min = 0,
         max = 100,
         values = {}
     },
     {
-        parameter = "1RSS",
+        parameter = "-",
+        column = nil,
         color = nil,
         min = -120,
         max = -40,
         values = {}
     },
     {
-        parameter = "2RSS",
+        parameter = "-",
+        column = nil,
         color = nil,
         min = -120,
         max = -40,
@@ -67,10 +65,55 @@ local signals = {
 }
 
 ---
+--- Update available telemetry parameters
+---
+local function updateAvailableParameters(widget)
+
+    local filename = widget.selectedLogFile
+
+    if filename == loadedFilename
+            and #availableParameters > 1 then
+        return
+    end
+
+    availableParameters = { { name = "-" } }
+    for _, signal in ipairs(signals) do
+        signal.parameter = "-"
+        signal.column = nil
+    end
+
+    selectedParameters = { 1, 1, 1 }
+    if not filename then
+        return
+    end
+
+    local parameters, err =
+    lib_telemetry.getTelemetryParameters({
+        filename = filename
+    })
+
+    if not parameters then
+        loadedFilename = nil
+        return
+    end
+
+    if #parameters == 0 then
+        loadedFilename = nil
+        return
+    end
+
+    for _, parameter in ipairs(parameters) do
+        availableParameters[#availableParameters + 1] = parameter
+    end
+
+    loadedFilename = filename
+end
+
+
+---
 --- Initialize demo telemetry data
 ---
 local function createDemoData()
-
     for i = 1, CHART.samples do
         local t = i - 1
 
@@ -86,32 +129,32 @@ local function createDemoData()
         signals[3].values[i] =
         -81 + math.sin(t * 0.30) * 15 + math.sin(t * 0.72) * 5
     end
-
 end
 
 ---
 --- Normalize signal value to chart coordinates
 ---
 local function normalize(value, min_value, max_value)
-
     local result = (value - min_value) / (max_value - min_value)
     return math.max(0, math.min(1, result))
-
 end
 
 ---
 --- Get parameter index from available parameters
 ---
-local function getParameterIndex(parameter)
+local function getParameterName(itemNumber)
 
-    for i, name in ipairs(availableParameters) do
-        if name == parameter then
-            return i
-        end
+    if mode == MODE_EDIT and selectedItem == itemNumber then
+        local parameter = availableParameters[
+        selectedParameters[itemNumber]
+        ]
+
+        return parameter and parameter.name or "-"
     end
 
-    return 1
+    return signals[itemNumber].parameter
 end
+
 
 ---
 --- Get background color for selectable parameter
@@ -127,31 +170,17 @@ end
 --- Draw background
 ---
 local function drawBackground(widget)
-
     lcd.drawFilledRectangle(
             0, 0,
             widget.zone.w, widget.zone.h,
             theme.colors.dark
     )
-
-end
-
----
---- Get displayed parameter name
----
-local function getParameterName(itemNumber)
-    if mode == MODE_EDIT and selectedItem == itemNumber then
-        return availableParameters[selectedParameter]
-    end
-    return signals[itemNumber].parameter
-
 end
 
 ---
 --- Draw header components
 ---
 local function drawHeader(widget)
-
     local filename = widget.selectedLogFilename or NAME
     local font = SMLSIZE + SHADOWED + theme.colors.bright
     local maxWidth = widget.zone.w - 85 - CHART.x - 8
@@ -216,7 +245,6 @@ end
 --- Draw chart grid and scales
 ---
 local function drawGrid()
-
     local c = CHART
 
     -- Horizontal grid and left scale (RQly)
@@ -271,14 +299,12 @@ local function drawGrid()
                 SMLSIZE + SHADOWED + theme.colors.light
         )
     end
-
 end
 
 ---
 --- Draw telemetry signal
 ---
 local function drawSignal(signal)
-
     local c = CHART
 
     for i = 1, CHART.samples - 1 do
@@ -298,56 +324,16 @@ local function drawSignal(signal)
                 signal.color
         )
     end
-
 end
 
 ---
 --- Draw plot components
 ---
 local function drawPlot()
-
     drawGrid()
 
     for i = 1, #signals do
         drawSignal(signals[i])
-    end
-
-end
-
----
---- Draw available parameter list
----
-local function drawParameterList(widget)
-    local title = "SELECT PARAMETER"
-    local font = MIDSIZE + SHADOWED + theme.colors.bright
-    local startY = 48
-    local rowHeight = 25
-
-    lcd.drawText(
-            12, 12,
-            title,
-            font
-    )
-
-    for i, parameter in ipairs(availableParameters) do
-        local y = startY + (i - 1) * rowHeight
-        local background = theme.colors.dark
-        local textColor = theme.colors.light
-        if i == selectedParameter then
-            background = theme.colors.mild
-            textColor = theme.colors.bright
-        end
-
-        lcd.drawFilledRectangle(
-                12, y,
-                widget.zone.w - 24, rowHeight - 2,
-                background
-        )
-        lcd.drawText(
-                20, y + 3,
-                parameter,
-                SMLSIZE + SHADOWED + textColor
-        )
     end
 end
 
@@ -355,9 +341,7 @@ end
 --- Draw body
 ---
 local function drawBody(widget)
-
     drawPlot()
-
 end
 
 ---
@@ -419,23 +403,24 @@ function PLOT_VIEW_SCREEN.getName()
 end
 
 ---
----
+--- Reset screen
 ---
 function PLOT_VIEW_SCREEN.reset(widget)
-    -- nothing needed
+    PLOT_VIEW_SCREEN.stopSelection()
 end
 
 ---
----
+--- Refresh screen
 ---
 function PLOT_VIEW_SCREEN.refresh(widget)
-    -- nothing needed
+    updateAvailableParameters(widget)
 end
 
 ---
 --- Screen focus
 ---
 function PLOT_VIEW_SCREEN.onFocus()
+    selectedItem = 1
     mode = MODE_NORMAL
 end
 
@@ -471,25 +456,51 @@ function PLOT_VIEW_SCREEN.stopSelection()
 end
 
 ---
+--- Get parameter index by parameter name
+---
+local function getParameterIndex(parameterName)
+
+    for index, parameter in ipairs(availableParameters) do
+        if parameter.name == parameterName then
+            return index
+        end
+    end
+
+    return 1
+end
+
+---
 --- Enter parameter edit mode
 ---
 function PLOT_VIEW_SCREEN.startEditing()
-    if mode == MODE_SELECT then
-        selectedParameter = getParameterIndex(
-                signals[selectedItem].parameter
-        )
-        mode = MODE_EDIT
-    end
+
+    if mode ~= MODE_SELECT then return end
+
+    selectedParameters[selectedItem] =
+    getParameterIndex(signals[selectedItem].parameter)
+
+    mode = MODE_EDIT
 end
 
 ---
 --- Exit edit mode and save selected parameter
 ---
 function PLOT_VIEW_SCREEN.stopEditing()
-    if mode == MODE_EDIT then
-        signals[selectedItem].parameter = availableParameters[selectedParameter]
-        mode = MODE_SELECT
+
+    if mode ~= MODE_EDIT then
+        return
     end
+
+    local parameter = availableParameters[
+        selectedParameters[selectedItem]
+    ]
+
+    if parameter then
+        signals[selectedItem].parameter = parameter.name
+        signals[selectedItem].column = parameter.index
+    end
+
+    mode = MODE_SELECT
 end
 
 ---
@@ -511,10 +522,7 @@ end
 --- Select next parameter view
 ---
 function PLOT_VIEW_SCREEN.selectNext()
-    if mode ~= MODE_SELECT then
-        return
-    end
-
+    if mode ~= MODE_SELECT then return end
     selectedItem = selectedItem % ITEM_COUNT + 1
 end
 
@@ -522,10 +530,7 @@ end
 --- Select previous parameter view
 ---
 function PLOT_VIEW_SCREEN.selectPrevious()
-    if mode ~= MODE_SELECT then
-        return
-    end
-
+    if mode ~= MODE_SELECT then return end
     selectedItem = (selectedItem - 2) % ITEM_COUNT + 1
 end
 
@@ -533,22 +538,28 @@ end
 --- Adjust selected parameter forward
 ---
 function PLOT_VIEW_SCREEN.adjust(widget)
-    if mode ~= MODE_EDIT then
-        return
-    end
 
-    selectedParameter = selectedParameter % #availableParameters + 1
+    if mode ~= MODE_EDIT then return end
+
+    local total = #availableParameters
+    if total == 0 then return end
+
+    selectedParameters[selectedItem] =
+    selectedParameters[selectedItem] % total + 1
 end
 
 ---
 --- Adjust selected parameter backwards
 ---
 function PLOT_VIEW_SCREEN.adjustPrevious(widget)
-    if mode ~= MODE_EDIT then
-        return
-    end
 
-    selectedParameter = (selectedParameter - 2) % #availableParameters + 1
+    if mode ~= MODE_EDIT then return end
+
+    local total = #availableParameters
+    if total == 0 then return end
+
+    selectedParameters[selectedItem] =
+    (selectedParameters[selectedItem] - 2) % total + 1
 end
 
 return PLOT_VIEW_SCREEN
