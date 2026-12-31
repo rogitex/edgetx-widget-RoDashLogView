@@ -82,9 +82,9 @@ local plotDataReady = false
 
 -- Chart configuration
 local CHART = {
-    x = 43,
+    x = 78,
     y = 38,
-    w = 405,
+    w = 330,
     h = 205,
     samples = 41
 }
@@ -170,9 +170,65 @@ local function updateSignalScale(signal, value)
     signal.max = signal.dataMax + margin
 end
 
+
 ---
---- Load selected telemetry parameter data from CSV file
+--- Calculate rounded automatic axis scale
 ---
+local function getAxisScale(signal)
+    local minValue = signal.min
+    local maxValue = signal.max
+    local range = maxValue - minValue
+
+    if range <= 0 then
+        range = 1
+        minValue = minValue - 0.5
+        maxValue = maxValue + 0.5
+    end
+
+    local roughStep = range / 4
+    local magnitude = 10 ^ math.floor(math.log(roughStep) / math.log(10))
+    local fraction = roughStep / magnitude
+    local step
+
+    if fraction <= 1 then
+        step = magnitude
+    elseif fraction <= 2 then
+        step = 2 * magnitude
+    elseif fraction <= 5 then
+        step = 5 * magnitude
+    else
+        step = 10 * magnitude
+    end
+
+    local axisMin = math.floor(minValue / step) * step
+    local axisMax = math.ceil(maxValue / step) * step
+
+    if axisMax <= axisMin then
+        axisMax = axisMin + step
+    end
+
+    return axisMin, axisMax
+end
+
+---
+--- Format automatic axis label
+---
+local function formatAxisValue(value, range)
+    local interval = range / 4
+    local decimals = 0
+
+    if interval < 0.01 then
+        decimals = 3
+    elseif interval < 0.1 then
+        decimals = 2
+    elseif interval < 1 then
+        decimals = 1
+    end
+
+    if math.abs(value) < 0.000001 then value = 0 end
+
+    return string.format("%." .. decimals .. "f", value)
+end
 
 ---
 --- Close active telemetry data reader
@@ -421,12 +477,16 @@ local function drawHeader(widget)
 end
 
 ---
---- Draw chart grid, value scales and time axis
+--- Draw chart grid, individual value scales and time axis
 ---
 local function drawGrid()
     local c = CHART
+    -- Calculate individual parameter scales
+    for i = 1, ITEM_COUNT do
+        signals[i].axisMin, signals[i].axisMax = getAxisScale(signals[i])
+    end
 
-    -- Horizontal grid and left scale
+    -- Horizontal grid and individual Y-axis labels
     for i = 0, 4 do
         local y = c.y + i * c.h / 4
         lcd.drawLine(
@@ -434,21 +494,19 @@ local function drawGrid()
                 c.x + c.w, y,
                 SOLID + theme.colors.medium
         )
-        lcd.drawText(
-                7, y - 5,
-                tostring(100 - i * 25),
-                SMLSIZE + SHADOWED + theme.status_colors.status_green
-        )
-    end
 
-    -- Right scale
-    for i = 0, 4 do
-        local y = c.y + i * c.h / 4
-        lcd.drawText(
-                c.x + c.w + 3, y - 5,
-                tostring(-40 - i * 20),
-                SMLSIZE + SHADOWED + theme.status_colors.status_yellow
-        )
+        for parameter = 1, ITEM_COUNT do
+            local signal = signals[parameter]
+            local range = signal.axisMax - signal.axisMin
+            local value = signal.axisMax - i * range / 4
+            local label = formatAxisValue(value, range)
+            local positions = { 0, 38, c.x + c.w + 6 }
+            lcd.drawText(
+                    positions[parameter], y - 5,
+                    label,
+                    SMLSIZE + SHADOWED + signal.color
+            )
+        end
     end
 
     -- Vertical grid
@@ -481,8 +539,8 @@ local function drawSignal(signal)
     local chart = CHART
     local values = signal.data
     local count = math.min(#values, #plotTimes)
-    if count < 2 then return end
 
+    if count < 2 then return end
     local startTime = plotTimes[1]
     local visibleCount = 1
 
@@ -496,31 +554,30 @@ local function drawSignal(signal)
 
     -- Limit drawing to chart resolution
     local samples = math.min(visibleCount, chart.w + 1)
-    local previousIndex = 1
+    local axisMin = signal.axisMin or signal.min
+    local axisMax = signal.axisMax or signal.max
 
-    local n1 = normalize(values[previousIndex], signal.min, signal.max)
+    local index = 1
+    local n1 = normalize(values[index], axisMin, axisMax)
     local x1 = chart.x
     local y1 = chart.y + chart.h - n1 * chart.h
 
     for i = 2, samples do
-        local index = math.floor((i - 1) * (visibleCount - 1) / (samples - 1)) + 1
-        local n2 = normalize(values[index], signal.min, signal.max)
+        index = math.floor((i - 1) * (visibleCount - 1) / (samples - 1)) + 1
+        local n2 = normalize(values[index], axisMin, axisMax)
         local elapsed = plotTimes[index] - startTime
         local x2 = chart.x + elapsed / 60000 * chart.w
         local y2 = chart.y + chart.h - n2 * chart.h
-
         lcd.drawLine(
                 x1, y1,
                 x2, y2,
                 SOLID,
                 signal.color
         )
-
         x1 = x2
         y1 = y2
     end
 end
-
 
 ---
 --- Draw chart grid and all telemetry signals
