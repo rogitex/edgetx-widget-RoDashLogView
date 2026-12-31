@@ -158,114 +158,156 @@ local function createScreens(widget)
 
 end
 
-
 ---
 --- Create button callbacks
 ---
 local function createButtonCallbacks()
+
     button_controller.init()
 
-    ---
-    --- Short press SW5
-    --- Previous screen / item / value / time
-    ---
-    button_controller.setAction(constants.BUTTON_ACTION_PREVIOUS, function(widget)
-        local screen = getActiveScreen()
-        if not screen then return end
+    ------------------------------------------------
+    -- SHORT PRESS SW5
+    -- Previous screen / item / value / time
+    ------------------------------------------------
 
-        if screen.isTimeEditing and screen.isTimeEditing() then
-            if screen.moveTimePrevious then
-                screen.moveTimePrevious(widget)
-            end
-        elseif screen.isSelecting and screen.isSelecting() then
-            if screen.selectPrevious then
-                screen.selectPrevious(widget)
-            end
-        elseif screen.isEditing and screen.isEditing() then
-            if screen.adjustPrevious then
-                screen.adjustPrevious(widget)
-            end
-        else
-            screen_controller.previous()
-        end
-    end)
+    button_controller.setAction(
+            constants.BUTTON_ACTION_PREVIOUS,
+            function(widget)
 
-    ---
-    --- Long press SW5
-    --- Normal -> Time edit
-    --- Time edit -> Selection
-    --- Selection -> Confirm / Edit
-    --- Edit -> Selection
-    ---
-    button_controller.setLongAction(constants.BUTTON_ACTION_PREVIOUS, function(widget)
-        local screen = getActiveScreen()
-        if not screen then return end
+                local screen = getActiveScreen()
+                if not screen then return end
 
-        if screen.isTimeEditing and screen.isTimeEditing() then
-            if screen.stopTimeEditing then
-                screen.stopTimeEditing()
-            end
-        elseif screen.isNormal and screen.isNormal() then
-            if screen.startTimeEditing then
-                screen.startTimeEditing()
-            end
-        elseif screen.isSelecting and screen.isSelecting() then
-            if screen.confirmSelection then
-                screen.confirmSelection(widget)
-            elseif screen.startEditing then
-                screen.startEditing(widget)
-            end
-        elseif screen.isEditing and screen.isEditing() then
-            if screen.stopEditing then
-                screen.stopEditing(widget)
-            end
-        end
-    end)
+                if screen.isTimeEditing and screen.isTimeEditing() then
 
-    ---
-    --- Short press SW6
-    --- Next screen / item / value / time
-    ---
-    button_controller.setAction(constants.BUTTON_ACTION_NEXT, function(widget)
-        local screen = getActiveScreen()
-        if not screen then return end
+                    if screen.moveTimePrevious then
+                        screen.moveTimePrevious(widget)
+                    end
 
-        if screen.isTimeEditing and screen.isTimeEditing() then
-            if screen.moveTimeNext then
-                screen.moveTimeNext(widget)
-            end
-        elseif screen.isSelecting and screen.isSelecting() then
-            if screen.selectNext then
-                screen.selectNext(widget)
-            end
-        elseif screen.isEditing and screen.isEditing() then
-            if screen.adjust then
-                screen.adjust(widget)
-            end
-        else
-            screen_controller.next()
-        end
-    end)
+                elseif screen.isSelecting and screen.isSelecting() then
 
-    ---
-    --- Long press SW6
-    --- Normal -> Selection
-    --- Selection / Edit / Time edit -> Normal
-    ---
-    button_controller.setLongAction(constants.BUTTON_ACTION_NEXT, function(widget)
-        local screen = getActiveScreen()
-        if not screen then return end
+                    if screen.selectPrevious then
+                        screen.selectPrevious(widget)
+                    end
 
-        if screen.isNormal and screen.isNormal() then
-            if screen.startSelection then
-                screen.startSelection(widget)
+                elseif screen.isEditing and screen.isEditing() then
+
+                    if screen.adjustPrevious then
+                        screen.adjustPrevious(widget)
+                    end
+
+                else
+
+                    screen_controller.previous()
+
+                end
             end
-        else
-            if screen.stopSelection then
-                screen.stopSelection(widget)
+    )
+
+    ------------------------------------------------
+    -- LONG PRESS SW5
+    -- Selection -> Confirm / Edit
+    -- Edit -> Save / Selection
+    -- Time edit -> Selection
+    ------------------------------------------------
+
+    button_controller.setLongAction(
+            constants.BUTTON_ACTION_PREVIOUS,
+            function(widget)
+
+                local screen = getActiveScreen()
+                if not screen then return end
+
+                if screen.isTimeEditing and screen.isTimeEditing() then
+
+                    if screen.stopTimeEditing then
+                        screen.stopTimeEditing()
+                    end
+
+                elseif screen.isSelecting and screen.isSelecting() then
+
+                    if screen.confirmSelection then
+                        screen.confirmSelection(widget)
+                    elseif screen.startEditing then
+                        screen.startEditing(widget)
+                    end
+
+                elseif screen.isEditing and screen.isEditing() then
+
+                    if screen.stopEditing then
+                        screen.stopEditing(widget)
+                    end
+
+                end
             end
-        end
-    end)
+    )
+
+    ------------------------------------------------
+    -- SHORT PRESS SW6
+    -- Next screen / item / value / time
+    ------------------------------------------------
+
+    button_controller.setAction(
+            constants.BUTTON_ACTION_NEXT,
+            function(widget)
+
+                local screen = getActiveScreen()
+                if not screen then return end
+
+                if screen.isTimeEditing and screen.isTimeEditing() then
+
+                    if screen.moveTimeNext then
+                        screen.moveTimeNext(widget)
+                    end
+
+                elseif screen.isSelecting and screen.isSelecting() then
+
+                    if screen.selectNext then
+                        screen.selectNext(widget)
+                    end
+
+                elseif screen.isEditing and screen.isEditing() then
+
+                    if screen.adjust then
+                        screen.adjust(widget)
+                    end
+
+                else
+
+                    screen_controller.next()
+
+                end
+            end
+    )
+
+    ------------------------------------------------
+    -- LONG PRESS SW6
+    -- Normal -> Selection
+    -- Selection / Edit / Time edit -> Normal
+    ------------------------------------------------
+
+    button_controller.setLongAction(
+            constants.BUTTON_ACTION_NEXT,
+            function(widget)
+
+                local screen = getActiveScreen()
+                if not screen then return end
+
+                if screen.isNormal and screen.isNormal() then
+
+                    if screen.startSelection then
+                        screen.startSelection(widget)
+                    end
+
+                else
+
+                    if screen.stopSelection then
+                        screen.stopSelection(widget)
+                    end
+
+                end
+            end
+    )
+
 end
 
 

@@ -64,7 +64,10 @@ local MODE_TIME_EDIT = 4
 
 local mode = MODE_NORMAL
 local selectedItem = 1
-local ITEM_COUNT = 3
+
+-- Three telemetry parameters + time axis
+local PARAMETER_COUNT = 3
+local ITEM_COUNT = 4
 
 -- Plot time navigation
 local TIME_WINDOW = 60000
@@ -139,7 +142,7 @@ local function loadPlotParameters(widget)
     end
 
     if not savedPlotSettings then return end
-    for i = 1, ITEM_COUNT do
+    for i = 1, PARAMETER_COUNT do
         selectedParameters[i] = 1
         signals[i].parameter = "-"
         signals[i].column = nil
@@ -254,7 +257,7 @@ local function loadPlotData(widget)
     plotDataReady = false
     plotTimes = {}
 
-    for i = 1, ITEM_COUNT do
+    for i = 1, PARAMETER_COUNT do
         signals[i].data = {}
         signals[i].dataMin = nil
         signals[i].dataMax = nil
@@ -299,7 +302,7 @@ local function updatePlotData()
         plotTimes[#plotTimes + 1] = time
     end
 
-    for i = 1, ITEM_COUNT do
+    for i = 1, PARAMETER_COUNT do
         local batch = telemetryReader.batch[i]
         local data = signals[i].data
         local startIndex = #data
@@ -322,11 +325,16 @@ end
 --- Load available telemetry parameters from the selected CSV file
 ---
 local function updateAvailableParameters(widget)
+
+    local filename = widget.selectedLogFile
+
+    -- Reset time position when another log is selected
     if filename ~= loadedFilename then
         timeOffset = 0
     end
 
-    if filename == loadedFilename and #availableParameters > 1 then
+    if filename == loadedFilename
+            and #availableParameters > 1 then
         return
     end
 
@@ -334,6 +342,7 @@ local function updateAvailableParameters(widget)
     plotDataReady = true
 
     availableParameters = { { name = "-" } }
+
     for _, signal in ipairs(signals) do
         signal.parameter = "-"
         signal.column = nil
@@ -341,7 +350,9 @@ local function updateAvailableParameters(widget)
     end
 
     selectedParameters = { 1, 1, 1 }
+
     if not filename then
+        loadedFilename = nil
         return
     end
 
@@ -350,12 +361,7 @@ local function updateAvailableParameters(widget)
         filename = filename
     })
 
-    if not parameters then
-        loadedFilename = nil
-        return
-    end
-
-    if #parameters == 0 then
+    if not parameters or #parameters == 0 then
         loadedFilename = nil
         return
     end
@@ -365,6 +371,7 @@ local function updateAvailableParameters(widget)
     end
 
     loadedFilename = filename
+
     loadPlotParameters(widget)
     loadPlotData(widget)
 end
@@ -396,13 +403,17 @@ end
 
 ---
 --- Get maximum available plot time offset
+--- Keep navigation aligned to 30-second steps
 ---
 local function getMaxTimeOffset()
-    if #plotTimes < 2 then return 0 end
-    return math.max(
+    if #plotTimes < 2 then
+        return 0
+    end
+    local maxOffset = math.max(
             0,
             plotTimes[#plotTimes] - plotTimes[1] - TIME_WINDOW
     )
+    return math.floor(maxOffset / TIME_STEP) * TIME_STEP
 end
 
 ---
@@ -440,10 +451,16 @@ end
 --- Get background color for the currently selectable plot item
 ---
 local function getColorSelectableItem(itemNumber)
-    if (mode == MODE_SELECT or mode == MODE_EDIT) and selectedItem == itemNumber then
-        return mode == MODE_EDIT and theme.colors.medium or theme.colors.mild
+    if mode ~= MODE_SELECT and mode ~= MODE_EDIT then
+        return theme.colors.dark
     end
-    return theme.colors.dark
+    if selectedItem ~= itemNumber then
+        return theme.colors.dark
+    end
+    if mode == MODE_EDIT then
+        return theme.colors.medium
+    end
+    return theme.colors.mild
 end
 
 ---
@@ -527,15 +544,17 @@ local function drawHeader(widget)
         set_background_color = getColorSelectableItem(3)
     })
 
-    -- X-axis changer
+    -- X-axis time selection
     lib_view.headerView({
         header_text = "T",
         raster = lib_raster.getPosition(1, 9),
         merge = { row = 0.9, column = 0.8 },
         theme = theme,
         set_text_color = theme.colors.bright,
-        set_background_color = mode == MODE_TIME_EDIT
+        set_background_color = (mode == MODE_TIME_EDIT)
                 and theme.colors.medium
+                or (mode == MODE_SELECT and selectedItem == 4)
+                and theme.colors.mild
                 or theme.colors.dark
     })
 
@@ -547,7 +566,7 @@ end
 local function drawGrid()
     local c = CHART
     -- Calculate individual parameter scales
-    for i = 1, ITEM_COUNT do
+    for i = 1, PARAMETER_COUNT do
         signals[i].axisMin, signals[i].axisMax = getAxisScale(signals[i])
     end
 
@@ -560,7 +579,7 @@ local function drawGrid()
                 SOLID + theme.colors.medium
         )
 
-        for parameter = 1, ITEM_COUNT do
+        for parameter = 1, PARAMETER_COUNT do
             local signal = signals[parameter]
             local range = signal.axisMax - signal.axisMin
             local value = signal.axisMax - i * range / 4
@@ -804,9 +823,14 @@ end
 --- Confirm selected parameter view
 ---
 function PLOT_VIEW_SCREEN.confirmSelection(widget)
-    if mode == MODE_SELECT then
-        PLOT_VIEW_SCREEN.startEditing()
+    if mode ~= MODE_SELECT then return end
+    -- Fourth header: time axis
+    if selectedItem == 4 then
+        PLOT_VIEW_SCREEN.startTimeEditing()
+        return
     end
+    -- Headers 1, 2 and 3: telemetry parameters
+    PLOT_VIEW_SCREEN.startEditing()
 end
 
 ---
@@ -834,12 +858,11 @@ end
 --- Enter parameter edit mode
 ---
 function PLOT_VIEW_SCREEN.startEditing()
-
     if mode ~= MODE_SELECT then return end
-
+    -- Time axis is not a telemetry parameter
+    if selectedItem > PARAMETER_COUNT then return end
     selectedParameters[selectedItem] =
     getParameterIndex(signals[selectedItem].parameter)
-
     mode = MODE_EDIT
 end
 
@@ -856,7 +879,7 @@ function PLOT_VIEW_SCREEN.stopEditing(widget)
     end
 
     local indexes = {}
-    for i = 1, ITEM_COUNT do
+    for i = 1, PARAMETER_COUNT do
         indexes[i] = signals[i].column or 0
     end
 
@@ -885,7 +908,7 @@ function PLOT_VIEW_SCREEN.isEditing()
 end
 
 ---
---- Select next parameter view
+--- Select next header
 ---
 function PLOT_VIEW_SCREEN.selectNext()
     if mode ~= MODE_SELECT then return end
@@ -893,7 +916,7 @@ function PLOT_VIEW_SCREEN.selectNext()
 end
 
 ---
---- Select previous parameter view
+--- Select previous header
 ---
 function PLOT_VIEW_SCREEN.selectPrevious()
     if mode ~= MODE_SELECT then return end
@@ -929,18 +952,20 @@ function PLOT_VIEW_SCREEN.adjustPrevious(widget)
 end
 
 ---
---- Enter time navigation mode
+--- Enter time navigation mode from selected T header
 ---
 function PLOT_VIEW_SCREEN.startTimeEditing()
-    if mode ~= MODE_NORMAL then return end
+    if mode ~= MODE_SELECT then return end
+    if selectedItem ~= 4 then return end
     mode = MODE_TIME_EDIT
 end
 
 ---
---- Exit time navigation mode and return to selection
+--- Exit time navigation and return to selected T header
 ---
 function PLOT_VIEW_SCREEN.stopTimeEditing()
     if mode ~= MODE_TIME_EDIT then return end
+    selectedItem = 4
     mode = MODE_SELECT
 end
 
