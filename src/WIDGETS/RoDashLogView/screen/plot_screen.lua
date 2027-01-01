@@ -416,30 +416,41 @@ end
 
 ---
 --- Get maximum available plot time offset
---- Keep navigation aligned to 30-second steps
+--- Allow the final position to be outside the 30-second steps
 ---
 local function getMaxTimeOffset()
     if #plotTimes < 2 then
         return 0
     end
-    local maxOffset = math.max(
+
+    return math.max(
             0,
             plotTimes[#plotTimes] - plotTimes[1] - TIME_WINDOW
     )
-    return math.floor(maxOffset / TIME_STEP) * TIME_STEP
 end
 
 ---
 --- Move visible plot time window
+--- Use 30-second steps and allow a final partial step
 ---
 local function moveTime(direction)
     if mode ~= MODE_TIME_EDIT then return end
+
+    local maxOffset = getMaxTimeOffset()
+    local nextOffset = timeOffset + direction * TIME_STEP
+
+    -- Forward: snap to the final available position
+    if direction > 0 and nextOffset > maxOffset then
+        nextOffset = maxOffset
+
+        -- Backward: return to the previous regular step
+    elseif direction < 0 and timeOffset == maxOffset then
+        nextOffset = math.floor(maxOffset / TIME_STEP) * TIME_STEP
+    end
+
     timeOffset = math.max(
             0,
-            math.min(
-                    getMaxTimeOffset(),
-                    timeOffset + direction * TIME_STEP
-            )
+            math.min(maxOffset, nextOffset)
     )
 end
 
