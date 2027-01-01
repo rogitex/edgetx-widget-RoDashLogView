@@ -187,7 +187,14 @@ local function updateSignalScale(signal, value)
     local range = signal.dataMax - signal.dataMin
     local margin = range > 0 and range * 0.1 or math.max(math.abs(signal.dataMin) * 0.1, 1)
 
-    signal.min = signal.dataMin - margin
+    -- Keep zero as the lower axis limit for non-negative signals
+    if signal.dataMin >= 0 then
+        signal.min = 0
+    else
+        signal.min = signal.dataMin - margin
+    end
+
+    -- Always keep upper margin
     signal.max = signal.dataMax + margin
 end
 
