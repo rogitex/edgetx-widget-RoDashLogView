@@ -10,6 +10,8 @@ Purpose:
 Features:
     - Display four telemetry parameter plots.
     - Select and configure four telemetry parameters.
+    - Move the visible time window (T).
+    - Zoom the visible time window (S).
     - Navigate between parameter selections using the screen controls.
     - Persist selected parameters through the plot settings controller.
     - Restore saved parameters when entering the plot screen.
@@ -37,6 +39,9 @@ Plot data:
     This keeps every refresh below the EdgeTX instruction limit,
     independent of the log interval and log file size.
 
+    Large time windows are sampled, the plot then shows "SAMPLED".
+    Zoom in to see all values.
+
 Plot drawing:
     Grid, labels, value scales and signals are drawn by
     lib_plot_component.lua.
@@ -52,13 +57,17 @@ Interaction modes:
         Normal plot display.
 
     MODE_SELECT
-        Select one of the four plot parameters or the time axis.
+        Select one of the four plot parameters, the time axis or the zoom.
 
     MODE_EDIT
         Browse available telemetry parameters for the selected plot.
 
     MODE_TIME_EDIT
         Navigate through the plot time axis.
+
+    MODE_ZOOM_EDIT
+        Change the visible time: 30 seconds, 1 minute, 2 minutes and then
+        in steps of 2 minutes up to the complete log.
 
 Screen interface:
     create(par)
@@ -85,19 +94,26 @@ local MODE_NORMAL = 1
 local MODE_SELECT = 2
 local MODE_EDIT = 3
 local MODE_TIME_EDIT = 4
+local MODE_ZOOM_EDIT = 5
 
 local mode = MODE_NORMAL
 local selectedItem = 1
 
--- Four telemetry parameters + time axis
+-- Four telemetry parameters + time axis + zoom
 local PARAMETER_COUNT = 4
 local TIME_ITEM = PARAMETER_COUNT + 1
-local ITEM_COUNT = TIME_ITEM
+local ZOOM_ITEM = PARAMETER_COUNT + 2
+local ITEM_COUNT = ZOOM_ITEM
 
 -- Plot time navigation in milliseconds
-local TIME_WINDOW = 60000
 local TIME_STEP = 30000
 local timeOffset = 0
+
+-- Visible plot time (zoom) in milliseconds
+local DEFAULT_TIME_WINDOW = 60000
+local MIN_TIME_WINDOW = 30000
+local ZOOM_STEP = 120000
+local timeWindow = DEFAULT_TIME_WINDOW
 
 -- Plot data loading states
 local LOAD_READ = 1
@@ -127,6 +143,9 @@ local availableParameters = {
 local loadedFilename = nil
 local logInfo = nil
 local telemetryReader = nil
+
+-- True when the time window is too large to read all log rows
+local plotSampled = false
 
 -- Position and size of the chart area
 local CHART = {
@@ -184,6 +203,7 @@ local function clearPlotData()
     end
 
     lib_plot.clear()
+    plotSampled = false
     loadState = LOAD_READY
 end
 
@@ -209,11 +229,12 @@ local function loadPlotData()
         logInfo = logInfo,
         parameters = getSelectedColumns(),
         windowOffset = timeOffset,
-        windowLength = TIME_WINDOW,
+        windowLength = timeWindow,
         bucketCount = BUCKET_COUNT
     })
 
     if telemetryReader then
+        plotSampled = telemetryReader.sampled
         loadState = LOAD_READ
     end
 end
@@ -253,9 +274,11 @@ local function updateAvailableParameters(widget)
 
     local filename = widget.selectedLogFile
 
-    -- Reset time position when another log is selected
+    -- Reset time position and zoom when another log is selected
     if filename ~= loadedFilename then
         timeOffset = 0
+        timeWindow = DEFAULT_TIME_WINDOW
+        lib_plot.setTimeWindow(timeWindow)
     end
 
     if filename == loadedFilename
@@ -304,7 +327,7 @@ end
 ---
 local function getMaxTimeOffset()
     if not logInfo then return 0 end
-    return math.max(0, logInfo.duration - TIME_WINDOW)
+    return math.max(0, logInfo.duration - timeWindow)
 end
 
 ---
@@ -314,22 +337,69 @@ end
 local function moveTime(direction)
     if mode ~= MODE_TIME_EDIT then return end
 
-    local maxOffset = getMaxTimeOffset()
-    local nextOffset = timeOffset + direction * TIME_STEP
-
-    -- Forward: snap to the final available position
-    if direction > 0 and nextOffset > maxOffset then
-        nextOffset = maxOffset
-
-        -- Backward: return to the previous regular step
-    elseif direction < 0 and timeOffset == maxOffset then
-        nextOffset = (maxOffset - 1) // TIME_STEP * TIME_STEP
+    -- Always move to a regular step, also from a partial step
+    local nextOffset
+    if direction > 0 then
+        nextOffset = (timeOffset // TIME_STEP + 1) * TIME_STEP
+    else
+        nextOffset = (timeOffset - 1) // TIME_STEP * TIME_STEP
     end
 
-    nextOffset = math.max(0, math.min(maxOffset, nextOffset))
+    -- The final position can be a partial step
+    nextOffset = math.max(0, math.min(getMaxTimeOffset(), nextOffset))
     if nextOffset == timeOffset then return end
 
     timeOffset = nextOffset
+    loadPlotData()
+end
+
+---
+--- Get maximum visible time, the log duration rounded up to 30 seconds
+---
+local function getMaxTimeWindow()
+    if not logInfo then return DEFAULT_TIME_WINDOW end
+
+    local count = math.ceil(logInfo.duration / MIN_TIME_WINDOW)
+    return math.max(DEFAULT_TIME_WINDOW, count * MIN_TIME_WINDOW)
+end
+
+---
+--- Get next larger visible time
+--- The maximum can be a partial step
+---
+local function getLargerTimeWindow()
+    if timeWindow < DEFAULT_TIME_WINDOW then return DEFAULT_TIME_WINDOW end
+
+    local nextWindow = (timeWindow // ZOOM_STEP + 1) * ZOOM_STEP
+    return math.min(getMaxTimeWindow(), nextWindow)
+end
+
+---
+--- Get next smaller visible time
+--- Below one complete step: 1 minute, followed by 30 seconds
+---
+local function getSmallerTimeWindow()
+    if timeWindow > ZOOM_STEP then
+        return (timeWindow - 1) // ZOOM_STEP * ZOOM_STEP
+    end
+    if timeWindow > DEFAULT_TIME_WINDOW then return DEFAULT_TIME_WINDOW end
+
+    return MIN_TIME_WINDOW
+end
+
+---
+--- Change the visible time: 1 = show more time, -1 = show less time
+--- The start time is kept, unless the window passes the end of the log
+---
+local function changeZoom(direction)
+    if mode ~= MODE_ZOOM_EDIT then return end
+
+    local nextWindow = direction > 0 and getLargerTimeWindow() or getSmallerTimeWindow()
+    if nextWindow == timeWindow then return end
+
+    timeWindow = nextWindow
+    timeOffset = math.min(timeOffset, getMaxTimeOffset())
+    lib_plot.setTimeWindow(timeWindow)
     loadPlotData()
 end
 
@@ -356,6 +426,9 @@ end
 ---
 local function getColorSelectableItem(itemNumber)
     if mode == MODE_TIME_EDIT and itemNumber == TIME_ITEM then
+        return theme.colors.medium
+    end
+    if mode == MODE_ZOOM_EDIT and itemNumber == ZOOM_ITEM then
         return theme.colors.medium
     end
     if mode ~= MODE_SELECT and mode ~= MODE_EDIT then
@@ -388,8 +461,8 @@ local function drawHeader(widget)
     local filename = widget.selectedLogFilename or NAME
     local font = SMLSIZE + SHADOWED + theme.colors.bright
     local filenameX = 10
-    local timeAreaX = widget.zone.w - 85
-    local maxWidth = timeAreaX - filenameX - 10
+    local timeButtonX = lib_raster.getPosition(1, 9).x
+    local maxWidth = timeButtonX - filenameX - 10
 
     -- Truncate filename when it exceeds available space
     while #filename > 0 do
@@ -411,9 +484,9 @@ local function drawHeader(widget)
 
     local timeLabel =
     lib_plot.formatTime(timeOffset) .. "-" ..
-            lib_plot.formatTime(timeOffset + TIME_WINDOW)
+            lib_plot.formatTime(timeOffset + timeWindow)
 
-    local timeColor = mode == MODE_TIME_EDIT
+    local timeColor = (mode == MODE_TIME_EDIT or mode == MODE_ZOOM_EDIT)
             and theme.status_colors.status_yellow
             or theme.colors.light
 
@@ -445,6 +518,16 @@ local function drawHeader(widget)
         set_text_color = theme.colors.bright,
         set_background_color = getColorSelectableItem(TIME_ITEM)
     })
+
+    -- X-axis scale (zoom) selection
+    lib_view.headerView({
+        header_text = "S",
+        raster = lib_raster.getPosition(1, 10),
+        merge = { row = 0.9, column = 0.8 },
+        theme = theme,
+        set_text_color = theme.colors.bright,
+        set_background_color = getColorSelectableItem(ZOOM_ITEM)
+    })
 end
 
 ---
@@ -453,7 +536,8 @@ end
 local function drawBody()
     lib_plot.draw({
         time_offset = timeOffset,
-        loading = loadState ~= LOAD_READY
+        loading = loadState ~= LOAD_READY,
+        message = plotSampled and "SAMPLED" or nil
     })
 end
 
@@ -520,7 +604,7 @@ function PLOT_VIEW_SCREEN.create(par)
         h = CHART.h,
         rows = 4,
         columns = 5,
-        time_window = TIME_WINDOW,
+        time_window = timeWindow,
         bucket_count = BUCKET_COUNT,
         theme = theme,
         signals = {
@@ -589,6 +673,11 @@ function PLOT_VIEW_SCREEN.confirmSelection(widget)
     -- Fifth header: time axis
     if selectedItem == TIME_ITEM then
         PLOT_VIEW_SCREEN.startTimeEditing()
+        return
+    end
+    -- Sixth header: zoom
+    if selectedItem == ZOOM_ITEM then
+        PLOT_VIEW_SCREEN.startZoomEditing()
         return
     end
     -- Headers 1, 2, 3 and 4: telemetry parameters
@@ -744,6 +833,45 @@ end
 ---
 function PLOT_VIEW_SCREEN.moveTimeNext()
     moveTime(1)
+end
+
+---
+--- Enter zoom mode from selected S header
+---
+function PLOT_VIEW_SCREEN.startZoomEditing()
+    if mode ~= MODE_SELECT then return end
+    if selectedItem ~= ZOOM_ITEM then return end
+    mode = MODE_ZOOM_EDIT
+end
+
+---
+--- Exit zoom mode and return to selected S header
+---
+function PLOT_VIEW_SCREEN.stopZoomEditing()
+    if mode ~= MODE_ZOOM_EDIT then return end
+    selectedItem = ZOOM_ITEM
+    mode = MODE_SELECT
+end
+
+---
+--- Zoom in, show less time
+---
+function PLOT_VIEW_SCREEN.zoomIn()
+    changeZoom(-1)
+end
+
+---
+--- Zoom out, show more time
+---
+function PLOT_VIEW_SCREEN.zoomOut()
+    changeZoom(1)
+end
+
+---
+--- Check zoom mode
+---
+function PLOT_VIEW_SCREEN.isZoomEditing()
+    return mode == MODE_ZOOM_EDIT
 end
 
 ---

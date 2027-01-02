@@ -167,7 +167,7 @@ local function createButtonCallbacks()
 
     ------------------------------------------------
     --- SHORT PRESS SW5
-    --- Previous screen / item / value / time
+    --- Previous screen / item / value / time, zoom in
     ------------------------------------------------
 
     button_controller.setAction(
@@ -181,6 +181,12 @@ local function createButtonCallbacks()
 
                     if screen.moveTimePrevious then
                         screen.moveTimePrevious(widget)
+                    end
+
+                elseif screen.isZoomEditing and screen.isZoomEditing() then
+
+                    if screen.zoomIn then
+                        screen.zoomIn(widget)
                     end
 
                 elseif screen.isSelecting and screen.isSelecting() then
@@ -207,7 +213,7 @@ local function createButtonCallbacks()
     --- LONG PRESS SW5
     --- Selection -> Confirm / Edit
     --- Edit -> Save / Selection
-    --- Time edit -> Selection
+    --- Time edit / Zoom edit -> Selection
     ------------------------------------------------
 
     button_controller.setLongAction(
@@ -221,6 +227,12 @@ local function createButtonCallbacks()
 
                     if screen.stopTimeEditing then
                         screen.stopTimeEditing()
+                    end
+
+                elseif screen.isZoomEditing and screen.isZoomEditing() then
+
+                    if screen.stopZoomEditing then
+                        screen.stopZoomEditing()
                     end
 
                 elseif screen.isSelecting and screen.isSelecting() then
@@ -243,7 +255,7 @@ local function createButtonCallbacks()
 
     ------------------------------------------------
     --- SHORT PRESS SW6
-    --- Next screen / item / value / time
+    --- Next screen / item / value / time, zoom out
     ------------------------------------------------
 
     button_controller.setAction(
@@ -257,6 +269,12 @@ local function createButtonCallbacks()
 
                     if screen.moveTimeNext then
                         screen.moveTimeNext(widget)
+                    end
+
+                elseif screen.isZoomEditing and screen.isZoomEditing() then
+
+                    if screen.zoomOut then
+                        screen.zoomOut(widget)
                     end
 
                 elseif screen.isSelecting and screen.isSelecting() then
@@ -282,7 +300,7 @@ local function createButtonCallbacks()
     ------------------------------------------------
     --- LONG PRESS SW6
     --- Normal -> Selection
-    --- Selection / Edit / Time edit -> Normal
+    --- Selection / Edit / Time edit / Zoom edit -> Normal
     ------------------------------------------------
 
     button_controller.setLongAction(

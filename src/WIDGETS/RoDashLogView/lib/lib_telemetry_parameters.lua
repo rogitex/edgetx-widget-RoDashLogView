@@ -18,6 +18,12 @@ Value buckets:
     lowest and highest value, including their times. The amount of data is
     therefore independent of the log interval and peaks remain visible.
 
+Sampling:
+    A large time window can contain more rows than can be read within a
+    reasonable time. In that case a fixed number of file blocks is read,
+    evenly divided over the window. Rows between these blocks are skipped,
+    so short peaks can be missing. The reader field "sampled" is then true.
+
 Available functions:
     getTelemetryParameters(par)
         Read the available parameters from the CSV header.
@@ -39,6 +45,9 @@ local MAX_PARAMETERS = 67
 
 -- Number of bytes per file read
 local READ_SIZE = 2048
+
+-- Maximum number of file reads per bucket, larger windows are sampled
+local MAX_READS_PER_BUCKET = 2
 
 -- Must be large enough to contain the start of the next CSV row
 local SEARCH_READ_SIZE = 1024
@@ -243,6 +252,18 @@ local function createColumnList(parameters)
 end
 
 ---
+--- Calculate the file distance between two reads
+--- Returns READ_SIZE when the complete window can be read
+---
+local function calculateReadDistance(logInfo, windowLength, bucketCount)
+    local dataSize = logInfo.size - logInfo.dataPosition
+    local windowPart = windowLength < logInfo.duration and windowLength / logInfo.duration or 1
+    local maxReads = bucketCount * MAX_READS_PER_BUCKET
+
+    return math.max(READ_SIZE, math.ceil(dataSize * windowPart / maxReads))
+end
+
+---
 --- Start reading one time window
 ---
 --- Expected parameters:
@@ -256,6 +277,7 @@ end
 ---
 --- Returns a reader. The values are available when readWindow() is done:
 --- {
+---     sampled,                        -- true when not all rows are read
 ---     buckets = {                     -- one item per parameter
 ---         { minValue = {}, minTime = {}, maxValue = {}, maxTime = {} }
 ---     }
@@ -274,19 +296,26 @@ function TELEMETRY_PARAMETERS.startWindowRead(par)
         buckets[slot] = { minValue = {}, minTime = {}, maxValue = {}, maxTime = {} }
     end
 
+    local readDistance = calculateReadDistance(logInfo, par.windowLength, par.bucketCount)
+
     return {
         file = file,
         state = STATE_SEARCH,
+        sampled = readDistance > READ_SIZE,
         startTime = logInfo.startTime,
         windowStart = logInfo.startTime + par.windowOffset,
         windowLength = par.windowLength,
-        bucketCount = par.bucketCount,
+        bucketLength = math.ceil(par.windowLength / par.bucketCount),
         columns = createColumnList(par.parameters),
         buckets = buckets,
 
         -- File range containing the start of the time window
         searchLow = logInfo.dataPosition,
         searchHigh = par.windowOffset > 0 and logInfo.size or logInfo.dataPosition,
+
+        -- File position of the last read and distance to the next read
+        readPosition = nil,
+        readDistance = readDistance,
 
         -- Text that is read but not yet processed
         text = "",
@@ -300,6 +329,7 @@ end
 local function searchWindowStart(reader)
     if reader.searchHigh - reader.searchLow < SEARCH_RANGE then
         io.seek(reader.file, reader.searchLow)
+        reader.readPosition = reader.searchLow
         reader.state = STATE_READ
         return
     end
@@ -320,10 +350,29 @@ local function searchWindowStart(reader)
 end
 
 ---
+--- Go to the next file block and skip its first, incomplete row
+---
+local function readNextSample(reader)
+    reader.readPosition = reader.readPosition + reader.readDistance
+    io.seek(reader.file, reader.readPosition)
+
+    reader.text = io.read(reader.file, READ_SIZE) or ""
+    local newline = string.find(reader.text, "\n", 1, true)
+    reader.position = newline and newline + 1 or #reader.text + 1
+end
+
+---
 --- Get next CSV row, returns nil at the end of the file
 ---
 local function readRow(reader)
     local newline = string.find(reader.text, "\n", reader.position, true)
+
+    -- Sampled window: the incomplete last row of a file block is not used
+    if not newline and reader.sampled and reader.text ~= "" then
+        readNextSample(reader)
+        newline = string.find(reader.text, "\n", reader.position, true)
+        if not newline then return nil end
+    end
 
     while not newline do
         local chunk = io.read(reader.file, READ_SIZE)
@@ -368,7 +417,7 @@ end
 --- An empty value is skipped, without moving values of other rows in time
 ---
 local function storeRowValues(reader, row, time)
-    local bucketIndex = time * reader.bucketCount // reader.windowLength + 1
+    local bucketIndex = time // reader.bucketLength + 1
     local currentColumn = 1
     local position = 1
 

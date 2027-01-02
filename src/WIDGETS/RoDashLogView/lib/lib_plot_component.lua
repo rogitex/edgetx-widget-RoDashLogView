@@ -22,6 +22,9 @@ Available functions:
     createPlot(par)
         Set position, layout and signals. Call one time in the create function.
 
+    setTimeWindow(milliseconds)
+        Change the visible time, existing plot points are removed.
+
     clear()
         Remove the plot points of all signals.
 
@@ -276,6 +279,20 @@ local function drawSignal(signal)
 end
 
 ---
+--- Draw message in the top right corner of the chart
+---
+local function drawMessage(text)
+    local font = SMLSIZE + SHADOWED + settings.theme.colors.light
+    local textWidth = lcd.sizeText(text, font)
+    lcd.drawText(
+            settings.x + settings.w - textWidth - 4,
+            settings.y + 2,
+            text,
+            font
+    )
+end
+
+---
 --- Draw loading message in the center of the chart
 ---
 local function drawLoading()
@@ -353,6 +370,15 @@ function PLOT_COMPONENT.clear()
 end
 
 ---
+--- Change the visible time in milliseconds
+--- Existing plot points do not match the new time axis and are removed
+---
+function PLOT_COMPONENT.setTimeWindow(milliseconds)
+    settings.time_window = milliseconds
+    PLOT_COMPONENT.clear()
+end
+
+---
 --- Calculate the scale and plot points of one signal
 ---
 --- Call this function for one signal per refresh, to stay below the
@@ -383,7 +409,8 @@ end
 --- Expected parameters:
 --- {
 ---     time_offset,        -- start of the time axis in milliseconds
----     loading             -- true to show a loading message instead of signals
+---     loading,            -- true to show a loading message instead of signals
+---     message             -- optional, text in the top right corner of the chart
 --- }
 ---
 function PLOT_COMPONENT.draw(par)
@@ -397,6 +424,10 @@ function PLOT_COMPONENT.draw(par)
 
     for _, signal in ipairs(signals) do
         drawSignal(signal)
+    end
+
+    if par.message then
+        drawMessage(par.message)
     end
 end
 
