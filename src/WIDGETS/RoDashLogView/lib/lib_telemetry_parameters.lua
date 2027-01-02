@@ -1,7 +1,68 @@
 
 local TELEMETRY_PARAMETERS = {}
 
+--[[
+TELEMETRY LOG LIBRARY
+
+Purpose:
+    Read telemetry parameters and values from EdgeTX CSV log files.
+
+Why only one time window is read:
+    EdgeTX stops a widget after about 20000 Lua instructions per refresh.
+    Reading a complete log costs too much time and memory, so only the
+    visible time window is read. Log rows are ordered by time, which makes
+    it possible to find the window with a binary search.
+
+Value buckets:
+    The time window is divided into buckets. Each bucket only keeps the
+    lowest and highest value, including their times. The amount of data is
+    therefore independent of the log interval and peaks remain visible.
+
+Available functions:
+    getTelemetryParameters(par)
+        Read the available parameters from the CSV header.
+
+    getLogInfo(par)
+        Read the start time, duration and data position of a log file.
+
+    startWindowRead(par)
+        Start reading one time window.
+
+    readWindow(par)
+        Continue reading, limited by the instruction usage.
+
+    closeWindowRead(par)
+        Stop reading and close the log file.
+]]
+
 local MAX_PARAMETERS = 67
+
+-- Number of bytes per file read
+local READ_SIZE = 2048
+
+-- Must be large enough to contain the start of the next CSV row
+local SEARCH_READ_SIZE = 1024
+
+-- Stop searching when the remaining file range is smaller than this
+local SEARCH_RANGE = 2048
+
+local DAY_MILLISECONDS = 86400000
+
+-- Date column, followed by HH:MM:SS with optional fraction
+local TIME_PATTERN = "^[^,\n]*,(%d+):(%d+):(%d+)%.?(%d*),"
+
+-- Skip 1 to 8 CSV columns with a single search.
+-- The limit keeps the recursion inside the Lua pattern matcher low.
+local MAX_SKIP_COLUMNS = 8
+local SKIP_PATTERNS = {}
+for count = 1, MAX_SKIP_COLUMNS do
+    SKIP_PATTERNS[count] = "^" .. string.rep("[^,]*,", count)
+end
+
+-- Window reader states
+local STATE_SEARCH = 1
+local STATE_READ = 2
+local STATE_DONE = 3
 
 ---
 --- Read telemetry parameters from CSV header
@@ -83,202 +144,318 @@ function TELEMETRY_PARAMETERS.getTelemetryParameters(par)
 end
 
 ---
---- Start incremental telemetry data reading
+--- Read time in milliseconds from the CSV row at the given text position
+--- Times before the log start time belong to the next day
+---
+local function parseRowTime(text, position, startTime)
+    local hours, minutes, seconds, fraction = string.match(text, TIME_PATTERN, position)
+    if not hours then return nil end
+
+    local time = ((tonumber(hours) * 60 + tonumber(minutes)) * 60 + tonumber(seconds)) * 1000
+    if fraction ~= "" then
+        time = time + tonumber(string.sub(fraction .. "00", 1, 3))
+    end
+
+    if startTime and time < startTime then
+        time = time + DAY_MILLISECONDS
+    end
+
+    return time
+end
+
+---
+--- Find the last valid row time in a text block
+---
+local function findLastRowTime(text, startTime)
+    local lastTime = nil
+    local position = 1
+
+    while position do
+        lastTime = parseRowTime(text, position, startTime) or lastTime
+        local newline = string.find(text, "\n", position, true)
+        position = newline and newline + 1
+    end
+
+    return lastTime
+end
+
+---
+--- Read general log file information
 ---
 --- Expected parameters:
----
 --- {
----     filename = "/path/to/log.csv",
----     parameters = { 3, 7, 12, 15 }
+---     filename = "/path/to/log.csv"
 --- }
 ---
 --- Returns:
 --- {
----     file = file handle,
----     data = { {}, {}, {}, {} },
----     buffer = "",
----     done = false
+---     filename,
+---     size,               -- file size in bytes
+---     dataPosition,       -- file position of the first data row
+---     startTime,          -- time of the first row in milliseconds
+---     duration            -- log duration in milliseconds
 --- }
 ---
-function TELEMETRY_PARAMETERS.startTelemetryRead(par)
-    local reader = {
-        file = nil,
-        batch = { {}, {}, {}, {} },
-        times = {},
-        buffer = "",
-        done = false,
-        eof = false,
-        lastTime = nil,
-        dayOffset = 0
-    }
+function TELEMETRY_PARAMETERS.getLogInfo(par)
+    if not par or not par.filename then return nil, "NO FILENAME" end
 
-    if not par or not par.filename then
-        return nil, "NO FILENAME"
+    local fileInfo = fstat(par.filename)
+    local file = fileInfo and io.open(par.filename, "r")
+    if not file then return nil, "OPEN FAILED" end
+
+    -- Header and first data row
+    local text = io.read(file, READ_SIZE) or ""
+    local newline = string.find(text, "\n", 1, true)
+    local startTime = newline and parseRowTime(text, newline + 1)
+    if not startTime then
+        io.close(file)
+        return nil, "NO DATA"
     end
 
-    -- Prepare selected parameters
-    local selectedColumns = {}
-    local maxIndex = 0
+    -- Last data row
+    io.seek(file, math.max(newline, fileInfo.size - READ_SIZE))
+    text = io.read(file, READ_SIZE) or ""
+    io.close(file)
 
-    for i = 1, 4 do
-        local parameter = par.parameters and par.parameters[i]
-        local index = type(parameter) == "table" and parameter.index or parameter
-        index = tonumber(index)
+    return {
+        filename = par.filename,
+        size = fileInfo.size,
+        dataPosition = newline,
+        startTime = startTime,
+        duration = (findLastRowTime(text, startTime) or startTime) - startTime
+    }
+end
 
-        if index and index > 0 then
-            selectedColumns[index] = selectedColumns[index] or {}
-            selectedColumns[index][#selectedColumns[index] + 1] = i
-            maxIndex = math.max(maxIndex, index)
+---
+--- Create a list of selected columns, ordered by CSV position
+---
+local function createColumnList(parameters)
+    local columns = {}
+
+    for slot, index in ipairs(parameters) do
+        if index > 0 then
+            columns[#columns + 1] = { index = index, slot = slot }
         end
     end
 
-    if maxIndex == 0 then
-        reader.done = true
-        return reader
+    table.sort(columns, function(a, b) return a.index < b.index end)
+    return columns
+end
+
+---
+--- Start reading one time window
+---
+--- Expected parameters:
+--- {
+---     logInfo,                        -- result of getLogInfo()
+---     parameters = { 3, 7, 12, 15 },  -- CSV column indexes, 0 = not used
+---     windowOffset,                   -- milliseconds after log start
+---     windowLength,                   -- milliseconds
+---     bucketCount                     -- number of buckets in the window
+--- }
+---
+--- Returns a reader. The values are available when readWindow() is done:
+--- {
+---     buckets = {                     -- one item per parameter
+---         { minValue = {}, minTime = {}, maxValue = {}, maxTime = {} }
+---     }
+--- }
+--- Bucket times are in milliseconds after the window start. Buckets without
+--- values are nil. A value exactly at the window end is stored in bucket
+--- bucketCount + 1.
+---
+function TELEMETRY_PARAMETERS.startWindowRead(par)
+    local logInfo = par.logInfo
+    local file = io.open(logInfo.filename, "r")
+    if not file then return nil, "OPEN FAILED" end
+
+    local buckets = {}
+    for slot = 1, #par.parameters do
+        buckets[slot] = { minValue = {}, minTime = {}, maxValue = {}, maxTime = {} }
     end
 
-    local file = io.open(par.filename, "r")
-    if not file then
-        return nil, "OPEN FAILED"
+    return {
+        file = file,
+        state = STATE_SEARCH,
+        startTime = logInfo.startTime,
+        windowStart = logInfo.startTime + par.windowOffset,
+        windowLength = par.windowLength,
+        bucketCount = par.bucketCount,
+        columns = createColumnList(par.parameters),
+        buckets = buckets,
+
+        -- File range containing the start of the time window
+        searchLow = logInfo.dataPosition,
+        searchHigh = par.windowOffset > 0 and logInfo.size or logInfo.dataPosition,
+
+        -- Text that is read but not yet processed
+        text = "",
+        position = 1
+    }
+end
+
+---
+--- Halve the file range containing the start of the time window
+---
+local function searchWindowStart(reader)
+    if reader.searchHigh - reader.searchLow < SEARCH_RANGE then
+        io.seek(reader.file, reader.searchLow)
+        reader.state = STATE_READ
+        return
     end
 
-    -- Find end of CSV header
-    local header = io.read(file, 64)
-    if not header or #header == 0 then
-        io.close(file)
-        return nil, "EMPTY FILE"
-    end
+    local middle = (reader.searchLow + reader.searchHigh) // 2
+    io.seek(reader.file, middle)
 
-    local newline = string.find(header, "\n", 1, true)
-    local headerBytes = #header
+    -- Middle is probably halfway a row, use the next complete row
+    local text = io.read(reader.file, SEARCH_READ_SIZE) or ""
+    local newline = string.find(text, "\n", 1, true)
+    local time = newline and parseRowTime(text, newline + 1, reader.startTime)
+
+    if time and time < reader.windowStart then
+        reader.searchLow = middle + newline
+    else
+        reader.searchHigh = middle
+    end
+end
+
+---
+--- Get next CSV row, returns nil at the end of the file
+---
+local function readRow(reader)
+    local newline = string.find(reader.text, "\n", reader.position, true)
 
     while not newline do
-        local chunk = io.read(file, 64)
-        if not chunk or #chunk == 0 then
-            io.close(file)
-            return nil, "INVALID HEADER"
+        local chunk = io.read(reader.file, READ_SIZE)
+        local remaining = string.sub(reader.text, reader.position)
+        reader.position = 1
+
+        if not chunk or chunk == "" then
+            -- Last row can be without newline
+            reader.text = ""
+            return remaining ~= "" and remaining or nil
         end
 
-        local position = string.find(chunk, "\n", 1, true)
-        if position then
-            newline = headerBytes + position
-        else
-            headerBytes = headerBytes + #chunk
-        end
+        reader.text = remaining .. chunk
+        newline = string.find(reader.text, "\n", 1, true)
     end
 
-    -- Seek to CSV data
-    if io.seek(file, newline) ~= 0 then
-        io.close(file)
-        return nil, "SEEK FAILED"
-    end
-
-    reader.file = file
-    -- Process one CSV line
-    reader.processLine = function(line)
-        line = string.gsub(line, "\r", "")
-
-        -- Read time from CSV column 2
-        local first = string.find(line, ",", 1, true)
-        local second = first and string.find(line, ",", first + 1, true)
-        if not second then return end
-
-        local timeValue = string.sub(line, first + 1, second - 1)
-        local hours, minutes, seconds =
-        string.match(timeValue, "^(%d+):(%d+):(%d+%.?%d*)$")
-
-        if not hours then return end
-
-        local currentTime = math.floor(
-                (tonumber(hours) * 3600 + tonumber(minutes) * 60 + tonumber(seconds)) * 1000 + 0.5
-        )
-
-        -- Handle midnight rollover
-        if reader.lastTime and currentTime < reader.lastTime then
-            reader.dayOffset = reader.dayOffset + 86400000
-        end
-
-        reader.lastTime = currentTime
-        reader.times[#reader.times + 1] = reader.dayOffset + currentTime
-
-        -- Read selected telemetry parameters
-        local position = 1
-        for column = 1, maxIndex do
-            local separator = string.find(line, ",", position, true) or (#line + 1)
-            local slots = selectedColumns[column]
-
-            if slots then
-                local value = tonumber(string.sub(line, position, separator - 1))
-                if value then
-                    for _, slot in ipairs(slots) do
-                        reader.batch[slot][#reader.batch[slot] + 1] = value
-                    end
-                end
-            end
-
-            if separator > #line then break end
-            position = separator + 1
-        end
-    end
-
-
-    return reader
+    local row = string.sub(reader.text, reader.position, newline - 1)
+    reader.position = newline + 1
+    return row
 end
 
 ---
---- Read next telemetry data chunk
+--- Store value when it is the lowest or highest value of the bucket
+--- Equal values keep the first time as minimum and the last time as maximum
 ---
---- Processes a maximum of 20 complete CSV lines per call.
----
-function TELEMETRY_PARAMETERS.readTelemetryChunk(reader)
-    if not reader then return true, "NO READER" end
-    if reader.done or not reader.file then return true end
-
-    reader.batch = { {}, {}, {}, {} }
-    reader.times = {}
-    local processed = 0
-
-    while processed < 2 do
-        local newline = string.find(reader.buffer, "\n", 1, true)
-
-        if newline then
-            local line = string.sub(reader.buffer, 1, newline - 1)
-            reader.buffer = string.sub(reader.buffer, newline + 1)
-            reader.processLine(line)
-            processed = processed + 1
-        elseif reader.eof then
-            if #reader.buffer > 0 then
-                reader.processLine(reader.buffer)
-                reader.buffer = ""
-            end
-            TELEMETRY_PARAMETERS.closeTelemetryRead(reader)
-            return true
-        else
-            local chunk = io.read(reader.file, 64)
-
-            if not chunk or #chunk == 0 then
-                reader.eof = true
-            else
-                reader.buffer = reader.buffer .. chunk
-            end
-        end
+local function storeValue(bucket, index, time, value)
+    local minValue = bucket.minValue[index]
+    if not minValue or value < minValue then
+        bucket.minValue[index] = value
+        bucket.minTime[index] = time
     end
 
-    return false
+    local maxValue = bucket.maxValue[index]
+    if not maxValue or value >= maxValue then
+        bucket.maxValue[index] = value
+        bucket.maxTime[index] = time
+    end
 end
 
 ---
---- Close telemetry data reader
+--- Store all selected values of one CSV row
+--- An empty value is skipped, without moving values of other rows in time
 ---
-function TELEMETRY_PARAMETERS.closeTelemetryRead(reader)
-    if not reader then return end
+local function storeRowValues(reader, row, time)
+    local bucketIndex = time * reader.bucketCount // reader.windowLength + 1
+    local currentColumn = 1
+    local position = 1
+
+    for _, column in ipairs(reader.columns) do
+        while currentColumn < column.index do
+            local count = math.min(column.index - currentColumn, MAX_SKIP_COLUMNS)
+            local _, finish = string.find(row, SKIP_PATTERNS[count], position)
+
+            -- Incomplete row
+            if not finish then return end
+
+            position = finish + 1
+            currentColumn = currentColumn + count
+        end
+
+        local value = tonumber(string.match(row, "^[^,]*", position))
+        if value then
+            storeValue(reader.buckets[column.slot], bucketIndex, time, value)
+        end
+    end
+end
+
+---
+--- Read and process the next CSV row
+---
+local function processNextRow(reader)
+    local row = readRow(reader)
+    if not row then
+        reader.state = STATE_DONE
+        return
+    end
+
+    local rowTime = parseRowTime(row, 1, reader.startTime)
+    if not rowTime then return end
+
+    local time = rowTime - reader.windowStart
+    if time > reader.windowLength then
+        reader.state = STATE_DONE
+    elseif time >= 0 then
+        storeRowValues(reader, row, time)
+    end
+end
+
+---
+--- Continue reading the time window
+---
+--- Expected parameters:
+--- {
+---     reader,             -- result of startWindowRead()
+---     maxUsage            -- stop at this instruction usage (0-100 percent)
+--- }
+---
+--- Returns true when the complete window is read
+---
+function TELEMETRY_PARAMETERS.readWindow(par)
+    local reader = par.reader
+
+    while reader.state ~= STATE_DONE and getUsage() < par.maxUsage do
+        if reader.state == STATE_SEARCH then
+            searchWindowStart(reader)
+        else
+            processNextRow(reader)
+        end
+    end
+
+    if reader.state ~= STATE_DONE then return false end
+
+    TELEMETRY_PARAMETERS.closeWindowRead({ reader = reader })
+    return true
+end
+
+---
+--- Stop reading and close the log file
+---
+--- Expected parameters:
+--- {
+---     reader              -- result of startWindowRead()
+--- }
+---
+function TELEMETRY_PARAMETERS.closeWindowRead(par)
+    local reader = par.reader
+    reader.state = STATE_DONE
 
     if reader.file then
         io.close(reader.file)
         reader.file = nil
     end
-
-    reader.done = true
 end
 
 return TELEMETRY_PARAMETERS

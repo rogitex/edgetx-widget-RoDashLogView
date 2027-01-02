@@ -8,8 +8,8 @@ Purpose:
     Display telemetry plots from the selected EdgeTX log file.
 
 Features:
-    - Display three telemetry parameter plots.
-    - Select and configure three telemetry parameters.
+    - Display four telemetry parameter plots.
+    - Select and configure four telemetry parameters.
     - Navigate between parameter selections using the screen controls.
     - Persist selected parameters through the plot settings controller.
     - Restore saved parameters when entering the plot screen.
@@ -20,6 +20,22 @@ Parameter handling:
 
     Each plot parameter is identified by its CSV column index.
     A parameter index of 0 represents an empty selection ("-").
+
+Plot data:
+    Only the visible time window is read from the log file. Moving the time
+    window or changing a parameter starts a new read action.
+
+    LOAD_READ
+        Read the time window, spread over multiple refreshes.
+
+    LOAD_BUILD
+        Calculate scale and screen coordinates, one signal per refresh.
+
+    LOAD_READY
+        Draw the signals using the calculated screen coordinates.
+
+    This keeps every refresh below the EdgeTX instruction limit,
+    independent of the log interval and log file size.
 
 Settings:
     Plot configuration is managed by plot_settings.lua.
@@ -32,7 +48,7 @@ Interaction modes:
         Normal plot display.
 
     MODE_SELECT
-        Select one of the three plot parameters.
+        Select one of the four plot parameters or the time axis.
 
     MODE_EDIT
         Browse available telemetry parameters for the selected plot.
@@ -68,20 +84,35 @@ local MODE_TIME_EDIT = 4
 local mode = MODE_NORMAL
 local selectedItem = 1
 
--- Three telemetry parameters + time axis
+-- Four telemetry parameters + time axis
 local PARAMETER_COUNT = 4
-local ITEM_COUNT = 5
+local TIME_ITEM = PARAMETER_COUNT + 1
+local ITEM_COUNT = TIME_ITEM
 
--- Plot time navigation
+-- Plot time navigation in milliseconds
 local TIME_WINDOW = 60000
 local TIME_STEP = 30000
 local timeOffset = 0
+
+-- Plot data loading states
+local LOAD_READ = 1
+local LOAD_BUILD = 2
+local LOAD_READY = 3
+
+local loadState = LOAD_READY
+local buildIndex = 1
+
+-- Maximum instruction usage (percent) for reading, the rest is used for drawing
+local MAX_READ_USAGE = 40
+
+-- Each bucket results in a maximum of two plot points per signal.
+-- More buckets show more detail, but require more instructions per refresh.
+local BUCKET_COUNT = 60
 
 local savedPlotSettings = nil
 local plotSettingsLoaded = false
 local selectedParameters = { 1, 1, 1, 1 }
 local theme = {}
-local plotTimes = {}
 
 -- Available telemetry parameters
 local availableParameters = {
@@ -89,8 +120,8 @@ local availableParameters = {
 }
 
 local loadedFilename = nil
+local logInfo = nil
 local telemetryReader = nil
-local plotDataReady = false
 
 -- Chart configuration
 local CHART = {
@@ -98,47 +129,38 @@ local CHART = {
     y = 38,
     w = 330,
     h = 205,
-    samples = 41
+    rows = 4,
+    columns = 5
 }
+
+-- X-position of the axis labels per parameter
+local AXIS_LABEL_X = { 0, 38, CHART.x + CHART.w + 6, CHART.x + CHART.w + 42 }
+
+---
+--- Create plot signal with default scale
+---
+local function createSignal(min, max)
+    return {
+        parameter = "-",
+        column = nil,
+        color = nil,
+
+        -- Value scale of the Y-axis
+        axisMin = min,
+        axisMax = max,
+
+        -- Screen coordinates of the plot points
+        pointsX = {},
+        pointsY = {}
+    }
+end
 
 -- Plot parameter configuration
 local signals = {
-    {
-        parameter = "-",
-        column = nil,
-        color = nil,
-        min = 0,
-        max = 100,
-        values = {},
-        data = {}
-    },
-    {
-        parameter = "-",
-        column = nil,
-        color = nil,
-        min = -120,
-        max = -40,
-        values = {},
-        data = {}
-    },
-    {
-        parameter = "-",
-        column = nil,
-        color = nil,
-        min = -120,
-        max = -40,
-        values = {},
-        data = {}
-    },
-    {
-        parameter = "-",
-        column = nil,
-        color = nil,
-        min = -120,
-        max = -40,
-        values = {},
-        data = {}
-    }
+    createSignal(0, 100),
+    createSignal(-120, -40),
+    createSignal(-120, -40),
+    createSignal(-120, -40)
 }
 
 
@@ -173,38 +195,9 @@ local function loadPlotParameters(widget)
 end
 
 ---
---- Update automatic signal scale with new telemetry value
----
-local function updateSignalScale(signal, value)
-    if signal.dataMin == nil or value < signal.dataMin then
-        signal.dataMin = value
-    end
-
-    if signal.dataMax == nil or value > signal.dataMax then
-        signal.dataMax = value
-    end
-
-    local range = signal.dataMax - signal.dataMin
-    local margin = range > 0 and range * 0.1 or math.max(math.abs(signal.dataMin) * 0.1, 1)
-
-    -- Keep zero as the lower axis limit for non-negative signals
-    if signal.dataMin >= 0 then
-        signal.min = 0
-    else
-        signal.min = signal.dataMin - margin
-    end
-
-    -- Always keep upper margin
-    signal.max = signal.dataMax + margin
-end
-
-
----
 --- Calculate rounded automatic axis scale
 ---
-local function getAxisScale(signal)
-    local minValue = signal.min
-    local maxValue = signal.max
+local function getAxisScale(minValue, maxValue)
     local range = maxValue - minValue
 
     if range <= 0 then
@@ -259,85 +252,162 @@ local function formatAxisValue(value, range)
 end
 
 ---
---- Close active telemetry data reader
+--- Get lowest and highest value of all buckets, nil when there are no values
 ---
-local function closePlotDataReader()
-    if telemetryReader then
-        lib_telemetry.closeTelemetryRead(telemetryReader)
-        telemetryReader = nil
-    end
-end
+local function getValueRange(buckets)
+    local lowest, highest
 
----
---- Start incremental telemetry data reading
----
-local function loadPlotData(widget)
-    closePlotDataReader()
-    plotDataReady = false
-    plotTimes = {}
-
-    for i = 1, PARAMETER_COUNT do
-        signals[i].data = {}
-        signals[i].dataMin = nil
-        signals[i].dataMax = nil
-    end
-
-    if not widget.selectedLogFile then
-        plotDataReady = true
-        return
-    end
-
-    local reader, err = lib_telemetry.startTelemetryRead({
-        filename = widget.selectedLogFile,
-        parameters = {
-            signals[1].column or 0,
-            signals[2].column or 0,
-            signals[3].column or 0,
-            signals[4].column or 0
-        }
-    })
-
-    if not reader then
-        plotDataReady = true
-        return
-    end
-
-    telemetryReader = reader
-end
-
----
---- Append next telemetry data chunk to plot
----
-local function updatePlotData()
-    if not telemetryReader then return end
-
-    local done, err = lib_telemetry.readTelemetryChunk(telemetryReader)
-    if err then
-        closePlotDataReader()
-        plotDataReady = true
-        return
-    end
-
-    for _, time in ipairs(telemetryReader.times) do
-        plotTimes[#plotTimes + 1] = time
-    end
-
-    for i = 1, PARAMETER_COUNT do
-        local batch = telemetryReader.batch[i]
-        local data = signals[i].data
-        local startIndex = #data
-        for j, value in ipairs(batch) do
-            data[#data + 1] = value
-            local time = plotTimes[startIndex + j]
-            if time and time - plotTimes[1] <= 60000 then
-                updateSignalScale(signals[i], value)
-            end
+    for index = 1, BUCKET_COUNT + 1 do
+        local minValue = buckets.minValue[index]
+        if minValue then
+            local maxValue = buckets.maxValue[index]
+            if not lowest or minValue < lowest then lowest = minValue end
+            if not highest or maxValue > highest then highest = maxValue end
         end
     end
 
-    if done then
+    return lowest, highest
+end
+
+---
+--- Update automatic signal scale for the visible time window
+---
+local function updateSignalScale(signal, lowest, highest)
+    local range = highest - lowest
+    local margin = range > 0 and range * 0.1 or math.max(math.abs(lowest) * 0.1, 1)
+
+    -- Keep zero as the lower axis limit for non-negative signals
+    local minValue = lowest >= 0 and 0 or lowest - margin
+
+    -- Always keep upper margin
+    signal.axisMin, signal.axisMax = getAxisScale(minValue, highest + margin)
+end
+
+---
+--- Add plot point, a horizontal line only needs a begin and end point
+---
+local function addPoint(signal, x, y)
+    local pointsX = signal.pointsX
+    local pointsY = signal.pointsY
+    local count = #pointsX
+
+    if count > 1 and pointsY[count] == y and pointsY[count - 1] == y then
+        pointsX[count] = x
+        return
+    end
+
+    pointsX[count + 1] = x
+    pointsY[count + 1] = y
+end
+
+---
+--- Calculate the scale and all screen coordinates of a signal
+---
+local function buildSignal(signal, buckets)
+    local lowest, highest = getValueRange(buckets)
+    if not lowest then return end
+
+    updateSignalScale(signal, lowest, highest)
+
+    local bottom = CHART.y + CHART.h
+    local axisMin = signal.axisMin
+    local scaleX = CHART.w / TIME_WINDOW
+    local scaleY = CHART.h / (signal.axisMax - axisMin)
+
+    for index = 1, BUCKET_COUNT + 1 do
+        local minValue = buckets.minValue[index]
+        if minValue then
+            local minTime = buckets.minTime[index]
+            local maxTime = buckets.maxTime[index]
+            local minX = math.floor(CHART.x + minTime * scaleX)
+            local maxX = math.floor(CHART.x + maxTime * scaleX)
+            local minY = math.floor(bottom - (minValue - axisMin) * scaleY)
+            local maxY = math.floor(bottom - (buckets.maxValue[index] - axisMin) * scaleY)
+
+            -- Add points in order of time
+            if minTime < maxTime then
+                addPoint(signal, minX, minY)
+                addPoint(signal, maxX, maxY)
+            elseif minTime > maxTime then
+                addPoint(signal, maxX, maxY)
+                addPoint(signal, minX, minY)
+            else
+                addPoint(signal, minX, minY)
+            end
+        end
+    end
+end
+
+---
+--- Remove plot data and stop the active read action
+---
+local function clearPlotData()
+    if telemetryReader then
+        lib_telemetry.closeWindowRead({ reader = telemetryReader })
         telemetryReader = nil
-        plotDataReady = true
+    end
+
+    for _, signal in ipairs(signals) do
+        signal.pointsX = {}
+        signal.pointsY = {}
+    end
+
+    loadState = LOAD_READY
+end
+
+---
+--- Get selected CSV column indexes, 0 represents an empty selection
+---
+local function getSelectedColumns()
+    local columns = {}
+    for i = 1, PARAMETER_COUNT do
+        columns[i] = signals[i].column or 0
+    end
+    return columns
+end
+
+---
+--- Start loading the visible time window
+---
+local function loadPlotData()
+    clearPlotData()
+    if not logInfo then return end
+
+    telemetryReader = lib_telemetry.startWindowRead({
+        logInfo = logInfo,
+        parameters = getSelectedColumns(),
+        windowOffset = timeOffset,
+        windowLength = TIME_WINDOW,
+        bucketCount = BUCKET_COUNT
+    })
+
+    if telemetryReader then
+        loadState = LOAD_READ
+    end
+end
+
+---
+--- Continue loading the visible time window
+---
+local function updatePlotData()
+    if loadState == LOAD_READ then
+        local done = lib_telemetry.readWindow({
+            reader = telemetryReader,
+            maxUsage = MAX_READ_USAGE
+        })
+
+        if done then
+            buildIndex = 1
+            loadState = LOAD_BUILD
+        end
+    elseif loadState == LOAD_BUILD then
+        buildSignal(signals[buildIndex], telemetryReader.buckets[buildIndex])
+        buildIndex = buildIndex + 1
+
+        if buildIndex > PARAMETER_COUNT then
+            telemetryReader = nil
+            loadState = LOAD_READY
+        end
     end
 end
 
@@ -358,15 +428,14 @@ local function updateAvailableParameters(widget)
         return
     end
 
-    closePlotDataReader()
-    plotDataReady = true
+    clearPlotData()
+    logInfo = nil
 
     availableParameters = { { name = "-" } }
 
     for _, signal in ipairs(signals) do
         signal.parameter = "-"
         signal.column = nil
-        signal.data = {}
     end
 
     selectedParameters = { 1, 1, 1, 1 }
@@ -376,12 +445,9 @@ local function updateAvailableParameters(widget)
         return
     end
 
-    local parameters, err =
-    lib_telemetry.getTelemetryParameters({
-        filename = filename
-    })
+    local parameters = lib_telemetry.getTelemetryParameters({ filename = filename })
 
-    if not parameters or #parameters == 0 then
+    if #parameters == 0 then
         loadedFilename = nil
         return
     end
@@ -391,19 +457,11 @@ local function updateAvailableParameters(widget)
     end
 
     loadedFilename = filename
+    logInfo = lib_telemetry.getLogInfo({ filename = filename })
 
     loadPlotParameters(widget)
-    loadPlotData(widget)
+    loadPlotData()
 end
-
----
---- Normalize signal value to chart coordinates
----
-local function normalize(value, min_value, max_value)
-    local result = (value - min_value) / (max_value - min_value)
-    return math.max(0, math.min(1, result))
-end
-
 
 ---
 --- Format elapsed plot time as MM:SS or HH:MM:SS
@@ -426,14 +484,8 @@ end
 --- Allow the final position to be outside the 30-second steps
 ---
 local function getMaxTimeOffset()
-    if #plotTimes < 2 then
-        return 0
-    end
-
-    return math.max(
-            0,
-            plotTimes[#plotTimes] - plotTimes[1] - TIME_WINDOW
-    )
+    if not logInfo then return 0 end
+    return math.max(0, logInfo.duration - TIME_WINDOW)
 end
 
 ---
@@ -452,14 +504,16 @@ local function moveTime(direction)
 
         -- Backward: return to the previous regular step
     elseif direction < 0 and timeOffset == maxOffset then
-        nextOffset = math.floor(maxOffset / TIME_STEP) * TIME_STEP
+        nextOffset = (maxOffset - 1) // TIME_STEP * TIME_STEP
     end
 
-    timeOffset = math.max(
-            0,
-            math.min(maxOffset, nextOffset)
-    )
+    nextOffset = math.max(0, math.min(maxOffset, nextOffset))
+    if nextOffset == timeOffset then return end
+
+    timeOffset = nextOffset
+    loadPlotData()
 end
+
 
 ---
 --- Get the displayed parameter name for a plot item
@@ -482,6 +536,9 @@ end
 --- Get background color for the currently selectable plot item
 ---
 local function getColorSelectableItem(itemNumber)
+    if mode == MODE_TIME_EDIT and itemNumber == TIME_ITEM then
+        return theme.colors.medium
+    end
     if mode ~= MODE_SELECT and mode ~= MODE_EDIT then
         return theme.colors.dark
     end
@@ -547,49 +604,18 @@ local function drawHeader(widget)
             SMLSIZE + SHADOWED + timeColor
     )
 
-    -- First parameter
-    lib_view.headerView({
-        header_text = getParameterName(1),
-        raster = lib_raster.getPosition(8, 1),
-        merge = { row = 0.9, column = 2.9 },
-        theme = theme,
-        set_text_color = signals[1].color,
-        set_background_color = getColorSelectableItem(1),
-        set_text_size = 0
-    })
-
-    -- Second parameter
-    lib_view.headerView({
-        header_text = getParameterName(2),
-        raster = lib_raster.getPosition(8, 4),
-        merge = { row = 0.9, column = 2.9 },
-        theme = theme,
-        set_text_color = signals[2].color,
-        set_background_color = getColorSelectableItem(2),
-        set_text_size = 0
-    })
-
-    -- Third parameter
-    lib_view.headerView({
-        header_text = getParameterName(3),
-        raster = lib_raster.getPosition(8, 7),
-        merge = { row = 0.9, column = 2.9 },
-        theme = theme,
-        set_text_color = signals[3].color,
-        set_background_color = getColorSelectableItem(3),
-        set_text_size = 0
-    })
-
-    -- Fourth parameter
-    lib_view.headerView({
-        header_text = getParameterName(4),
-        raster = lib_raster.getPosition(8, 10),
-        merge = { row = 0.9, column = 2.9 },
-        theme = theme,
-        set_text_color = signals[4].color,
-        set_background_color = getColorSelectableItem(4),
-        set_text_size = 0
-    })
+    -- Telemetry parameters
+    for i = 1, PARAMETER_COUNT do
+        lib_view.headerView({
+            header_text = getParameterName(i),
+            raster = lib_raster.getPosition(8, (i - 1) * 3 + 1),
+            merge = { row = 0.9, column = 2.9 },
+            theme = theme,
+            set_text_color = signals[i].color,
+            set_background_color = getColorSelectableItem(i),
+            set_text_size = 0
+        })
+    end
 
     -- X-axis time selection
     lib_view.headerView({
@@ -598,160 +624,107 @@ local function drawHeader(widget)
         merge = { row = 0.9, column = 0.8 },
         theme = theme,
         set_text_color = theme.colors.bright,
-        set_background_color = (mode == MODE_TIME_EDIT)
-                and theme.colors.medium
-                or (mode == MODE_SELECT and selectedItem == 5)
-                and theme.colors.mild
-                or theme.colors.dark
+        set_background_color = getColorSelectableItem(TIME_ITEM)
     })
-
 end
 
 ---
---- Draw chart grid, individual value scales and dynamic time axis
+--- Draw horizontal grid lines with the value labels of all parameters
 ---
-local function drawGrid()
-    local c = CHART
-    -- Calculate individual parameter scales
-    for i = 1, PARAMETER_COUNT do
-        signals[i].axisMin, signals[i].axisMax = getAxisScale(signals[i])
-    end
-
-    -- Horizontal grid and individual Y-axis labels
-    for i = 0, 4 do
-        local y = c.y + i * c.h / 4
+local function drawValueAxis()
+    for row = 0, CHART.rows do
+        local y = CHART.y + row * CHART.h / CHART.rows
         lcd.drawLine(
-                c.x, y,
-                c.x + c.w, y,
+                CHART.x, y,
+                CHART.x + CHART.w, y,
                 SOLID + theme.colors.medium
         )
 
-        for parameter = 1, PARAMETER_COUNT do
-            local signal = signals[parameter]
+        for i, signal in ipairs(signals) do
             local range = signal.axisMax - signal.axisMin
-            local value = signal.axisMax - i * range / 4
-            local label = formatAxisValue(value, range)
-            local positions = { 0, 38, c.x + c.w + 6, c.x + c.w + 42 }
+            local value = signal.axisMax - row * range / CHART.rows
             lcd.drawText(
-                    positions[parameter], y - 5,
-                    label,
+                    AXIS_LABEL_X[i], y - 5,
+                    formatAxisValue(value, range),
                     SMLSIZE + SHADOWED + signal.color
             )
         end
     end
+end
 
-    -- Vertical grid
-    for i = 0, 5 do
-        local x = c.x + i * c.w / 5
+---
+--- Draw vertical grid lines with the time labels
+---
+local function drawTimeAxis()
+    local font = SMLSIZE + SHADOWED + theme.colors.light
+
+    for column = 0, CHART.columns do
+        local x = CHART.x + column * CHART.w / CHART.columns
         lcd.drawLine(
-                x, c.y,
-                x, c.y + c.h,
+                x, CHART.y,
+                x, CHART.y + CHART.h,
                 SOLID + theme.colors.medium
         )
-    end
 
-    -- Dynamic time axis
-    for i = 0, 5 do
-        local x = c.x + i * c.w / 5
-        local elapsed = timeOffset + i * TIME_WINDOW / 5
-        local label = formatPlotTime(elapsed)
-        local font = SMLSIZE + SHADOWED + theme.colors.light
+        local label = formatPlotTime(timeOffset + column * TIME_WINDOW / CHART.columns)
         local textWidth = lcd.sizeText(label, font)
         lcd.drawText(
                 x - textWidth / 2,
-                c.y + c.h + 7,
+                CHART.y + CHART.h + 7,
                 label,
                 font
         )
     end
 end
 
-
 ---
---- Find first telemetry sample at or after requested time
----
-local function findTimeIndex(targetTime, count)
-    local low = 1
-    local high = count + 1
-
-    while low < high do
-        local middle = math.floor((low + high) / 2)
-
-        if middle <= count and plotTimes[middle] < targetTime then
-            low = middle + 1
-        else
-            high = middle
-        end
-    end
-
-    return low
-end
-
----
---- Draw telemetry signal within selected time window
+--- Draw telemetry signal
+--- Runs for every plot point on each refresh, keep this loop small
 ---
 local function drawSignal(signal)
-    local chart = CHART
-    local values = signal.data
-    local count = math.min(#values, #plotTimes)
+    local pointsX = signal.pointsX
+    local pointsY = signal.pointsY
+    local color = signal.color
+    local drawLine = lcd.drawLine
+    local x1, y1 = pointsX[1], pointsY[1]
 
-    if count < 2 then return end
-
-    local windowStart = plotTimes[1] + timeOffset
-    local windowEnd = windowStart + TIME_WINDOW
-
-    -- Find visible sample range
-    local firstIndex = findTimeIndex(windowStart, count)
-    local lastIndex = findTimeIndex(windowEnd + 1, count) - 1
-
-    if firstIndex >= lastIndex or firstIndex > count then return end
-
-    local visibleCount = lastIndex - firstIndex + 1
-    local samples = math.min(visibleCount, chart.w + 1)
-    local axisMin = signal.axisMin or signal.min
-    local axisMax = signal.axisMax or signal.max
-
-    -- Draw visible samples
-    local index = firstIndex
-    local n1 = normalize(values[index], axisMin, axisMax)
-    local x1 = chart.x + (plotTimes[index] - windowStart) / TIME_WINDOW * chart.w
-    local y1 = chart.y + chart.h - n1 * chart.h
-
-    for i = 2, samples do
-        index = firstIndex + math.floor(
-                (i - 1) * (visibleCount - 1) / (samples - 1)
-        )
-        local n2 = normalize(values[index], axisMin, axisMax)
-        local x2 = chart.x + (plotTimes[index] - windowStart) / TIME_WINDOW * chart.w
-        local y2 = chart.y + chart.h - n2 * chart.h
-        lcd.drawLine(
-                x1, y1,
-                x2, y2,
-                SOLID,
-                signal.color
-        )
-
-        x1 = x2
-        y1 = y2
+    for i = 2, #pointsX do
+        local x2, y2 = pointsX[i], pointsY[i]
+        drawLine(x1, y1, x2, y2, SOLID, color)
+        x1, y1 = x2, y2
     end
 end
 
 ---
---- Draw chart grid and all telemetry signals
+--- Draw loading message in the center of the chart
 ---
-local function drawPlot()
-    drawGrid()
-
-    for i = 1, #signals do
-        drawSignal(signals[i])
-    end
+local function drawLoading()
+    local text = "Loading..."
+    local font = SMLSIZE + SHADOWED + theme.colors.bright
+    local textWidth = lcd.sizeText(text, font)
+    lcd.drawText(
+            CHART.x + (CHART.w - textWidth) / 2,
+            CHART.y + CHART.h / 2 - 20,
+            text,
+            font
+    )
 end
 
 ---
 --- Draw plot screen body
 ---
-local function drawBody(widget)
-    drawPlot()
+local function drawBody()
+    drawValueAxis()
+    drawTimeAxis()
+
+    if loadState ~= LOAD_READY then
+        drawLoading()
+        return
+    end
+
+    for _, signal in ipairs(signals) do
+        drawSignal(signal)
+    end
 end
 
 ---
@@ -760,7 +733,7 @@ end
 function PLOT_VIEW_SCREEN.draw(widget)
     drawBackground(widget)
     drawHeader(widget)
-    drawBody(widget)
+    drawBody()
 end
 
 --------------------------------------------------------------------
@@ -770,7 +743,7 @@ end
 --- Screen lifecycle functions:
 ---     create(par)       Initialize screen resources and theme.
 ---     draw(widget)      Draw the complete plot screen.
----     refresh(widget)   Update available telemetry parameters.
+---     refresh(widget)   Load parameters and continue loading plot data.
 ---     reset(widget)     Reset screen interaction state.
 ---     getName()         Return screen name.
 ---
@@ -831,11 +804,6 @@ end
 ---
 function PLOT_VIEW_SCREEN.refresh(widget)
     updateAvailableParameters(widget)
-
-    if not telemetryReader and not plotDataReady and widget.selectedLogFile then
-        loadPlotData(widget)
-    end
-
     updatePlotData()
 end
 
@@ -849,14 +817,10 @@ end
 
 ---
 --- Screen blur
---- Keep telemetry data and active reader in memory
+--- Plot data and active reader stay in memory, loading continues
 ---
 function PLOT_VIEW_SCREEN.onBlur()
     mode = MODE_NORMAL
-
-    -- Do NOT close telemetryReader here.
-    -- Loading must continue when returning to the plot screen.
-    -- plotDataReady must also retain its current state.
 end
 
 ---
@@ -873,7 +837,7 @@ end
 function PLOT_VIEW_SCREEN.confirmSelection(widget)
     if mode ~= MODE_SELECT then return end
     -- Fifth header: time axis
-    if selectedItem == 5 then
+    if selectedItem == TIME_ITEM then
         PLOT_VIEW_SCREEN.startTimeEditing()
         return
     end
@@ -926,10 +890,7 @@ function PLOT_VIEW_SCREEN.stopEditing(widget)
         signals[selectedItem].column = parameter.index
     end
 
-    local indexes = {}
-    for i = 1, PARAMETER_COUNT do
-        indexes[i] = signals[i].column or 0
-    end
+    local indexes = getSelectedColumns()
 
     if widget.selectedLogFile then
         -- Reset visible time window after parameter change
@@ -939,7 +900,7 @@ function PLOT_VIEW_SCREEN.stopEditing(widget)
             savedPlotSettings = indexes
         end
         -- Reload telemetry data for updated parameters
-        loadPlotData(widget)
+        loadPlotData()
     end
 
     mode = MODE_SELECT
@@ -1008,7 +969,7 @@ end
 ---
 function PLOT_VIEW_SCREEN.startTimeEditing()
     if mode ~= MODE_SELECT then return end
-    if selectedItem ~= 5 then return end
+    if selectedItem ~= TIME_ITEM then return end
     mode = MODE_TIME_EDIT
 end
 
@@ -1017,7 +978,7 @@ end
 ---
 function PLOT_VIEW_SCREEN.stopTimeEditing()
     if mode ~= MODE_TIME_EDIT then return end
-    selectedItem = 5
+    selectedItem = TIME_ITEM
     mode = MODE_SELECT
 end
 
