@@ -15,8 +15,9 @@ Why only one time window is read:
 
 Value buckets:
     The time window is divided into buckets. Each bucket only keeps the
-    lowest and highest value, including their times. The amount of data is
-    therefore independent of the log interval and peaks remain visible.
+    first, lowest and highest value, including their times. The amount of
+    data is therefore independent of the log interval and peaks remain
+    visible. The first value is used to show the value at a given time.
 
 Sampling:
     A large time window can contain more rows than can be read within a
@@ -279,7 +280,11 @@ end
 --- {
 ---     sampled,                        -- true when not all rows are read
 ---     buckets = {                     -- one item per parameter
----         { minValue = {}, minTime = {}, maxValue = {}, maxTime = {} }
+---         {
+---             firstValue = {}, firstTime = {},
+---             minValue = {}, minTime = {},
+---             maxValue = {}, maxTime = {}
+---         }
 ---     }
 --- }
 --- Bucket times are in milliseconds after the window start. Buckets without
@@ -293,7 +298,11 @@ function TELEMETRY_PARAMETERS.startWindowRead(par)
 
     local buckets = {}
     for slot = 1, #par.parameters do
-        buckets[slot] = { minValue = {}, minTime = {}, maxValue = {}, maxTime = {} }
+        buckets[slot] = {
+            firstValue = {}, firstTime = {},
+            minValue = {}, minTime = {},
+            maxValue = {}, maxTime = {}
+        }
     end
 
     local readDistance = calculateReadDistance(logInfo, par.windowLength, par.bucketCount)
@@ -400,6 +409,11 @@ end
 ---
 local function storeValue(bucket, index, time, value)
     local minValue = bucket.minValue[index]
+    if not minValue then
+        bucket.firstValue[index] = value
+        bucket.firstTime[index] = time
+    end
+
     if not minValue or value < minValue then
         bucket.minValue[index] = value
         bucket.minTime[index] = time

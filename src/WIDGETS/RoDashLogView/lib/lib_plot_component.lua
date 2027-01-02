@@ -10,6 +10,7 @@ Purpose:
 Features:
     - Chart grid with value labels and time labels.
     - Automatic value scale per signal.
+    - Vertical cursor line with the signal values at that time.
     - Screen coordinates are calculated once per data change, drawing only
       uses the calculated coordinates. This saves Lua instructions.
 
@@ -31,8 +32,11 @@ Available functions:
     setSignalData(par)
         Calculate the scale and plot points of one signal.
 
+    setCursor(milliseconds)
+        Move the cursor and look up the signal values at that time.
+
     draw(par)
-        Draw the grid, labels and signals.
+        Draw the grid, labels, signals and optional cursor.
 
     formatTime(milliseconds)
         Format time the same way as the labels of the time axis.
@@ -51,6 +55,22 @@ local settings = {
 }
 
 local signals = {}
+
+-- Cursor time in milliseconds after the start of the time window
+local cursorTime = 0
+
+-- Samples available in a bucket: time field and value field
+local BUCKET_SAMPLES = {
+    { time = "firstTime", value = "firstValue" },
+    { time = "minTime", value = "minValue" },
+    { time = "maxTime", value = "maxValue" }
+}
+
+-- Space between the cursor line and its values, and around the values
+local CURSOR_MARGIN = 4
+
+-- Start of the cursor values below the top of the chart, keeps the message free
+local CURSOR_VALUES_Y = 20
 
 ---
 --- Calculate rounded automatic axis scale
@@ -197,6 +217,64 @@ local function buildSignal(signal, buckets)
 end
 
 ---
+--- Find the first sample before (step = -1) or after (step = 1) the cursor
+--- Returns the value and its distance to the cursor in milliseconds
+---
+local function findSample(buckets, firstIndex, lastIndex, step)
+    for index = firstIndex, lastIndex, step do
+        if buckets.firstTime[index] then
+            local value, distance
+
+            for _, sample in ipairs(BUCKET_SAMPLES) do
+                local sampleDistance = (buckets[sample.time][index] - cursorTime) * step
+                if sampleDistance >= 0 and (not distance or sampleDistance < distance) then
+                    value, distance = buckets[sample.value][index], sampleDistance
+                end
+            end
+
+            if value then return value, distance end
+        end
+    end
+end
+
+---
+--- Get the value nearest to the cursor, nil when the signal has no data there
+---
+local function getCursorValue(buckets)
+    local bucketLength = math.ceil(settings.time_window / settings.bucket_count)
+    local index = cursorTime // bucketLength + 1
+
+    local before, beforeDistance = findSample(buckets, index, 1, -1)
+    local after, afterDistance = findSample(buckets, index, settings.bucket_count + 1, 1)
+
+    if before and after then
+        return beforeDistance <= afterDistance and before or after
+    end
+
+    -- Cursor is outside the signal, only accept a value close to the cursor
+    if before and beforeDistance <= bucketLength then return before end
+    if after and afterDistance <= bucketLength then return after end
+    return nil
+end
+
+---
+--- Update the cursor text of a signal, nil when the signal is not used
+---
+local function updateCursorText(signal)
+    signal.cursorText = nil
+    if not signal.buckets or #signal.pointsX == 0 then return end
+
+    local value = getCursorValue(signal.buckets)
+    if not value then
+        signal.cursorText = "-"
+    elseif math.type(value) == "integer" then
+        signal.cursorText = string.format("%d", value)
+    else
+        signal.cursorText = string.format("%.2f", value)
+    end
+end
+
+---
 --- Format elapsed time in milliseconds as MM:SS or HH:MM:SS
 ---
 function PLOT_COMPONENT.formatTime(milliseconds)
@@ -279,6 +357,66 @@ local function drawSignal(signal)
 end
 
 ---
+--- Draw cursor time and signal values next to the cursor line
+--- Values are on the left side, in the first quarter of the chart on the right
+---
+local function drawCursorValues(cursorX, timeOffset)
+    local font = SMLSIZE + SHADOWED
+    local lines = {
+        { text = PLOT_COMPONENT.formatTime(timeOffset + cursorTime), color = settings.theme.colors.bright }
+    }
+    for _, signal in ipairs(signals) do
+        if signal.cursorText then
+            lines[#lines + 1] = { text = signal.cursorText, color = signal.color }
+        end
+    end
+
+    -- Size of the largest text
+    local textWidth, lineHeight = 0, 0
+    for _, line in ipairs(lines) do
+        local w, h = lcd.sizeText(line.text, font)
+        textWidth = math.max(textWidth, w)
+        lineHeight = math.max(lineHeight, h)
+    end
+
+    local boxWidth = textWidth + 2 * CURSOR_MARGIN
+    local boxX = cursorX - CURSOR_MARGIN - boxWidth
+    if cursorX < settings.x + settings.w / 4 then
+        boxX = cursorX + CURSOR_MARGIN
+    end
+    local boxY = settings.y + CURSOR_VALUES_Y
+
+    -- Background keeps the values readable on top of the signals
+    lcd.drawFilledRectangle(
+            boxX, boxY,
+            boxWidth, #lines * lineHeight,
+            settings.theme.colors.dark
+    )
+
+    for i, line in ipairs(lines) do
+        lcd.drawText(
+                boxX + CURSOR_MARGIN,
+                boxY + (i - 1) * lineHeight,
+                line.text,
+                font + line.color
+        )
+    end
+end
+
+---
+--- Draw vertical cursor line with values
+---
+local function drawCursor(timeOffset)
+    local x = math.floor(settings.x + cursorTime * settings.w / settings.time_window)
+    lcd.drawLine(
+            x, settings.y,
+            x, settings.y + settings.h,
+            SOLID + settings.theme.colors.bright
+    )
+    drawCursorValues(x, timeOffset)
+end
+
+---
 --- Draw message in the top right corner of the chart
 ---
 local function drawMessage(text)
@@ -320,7 +458,7 @@ end
 ---     columns,            -- number of grid columns
 ---     time_window,        -- visible time in milliseconds
 ---     bucket_count,       -- number of data buckets in the time window
----     theme,              -- { colors { medium, light, bright } }
+---     theme,              -- { colors { dark, medium, light, bright } }
 ---     signals = {         -- one item per signal
 ---         {
 ---             color,
@@ -354,7 +492,11 @@ function PLOT_COMPONENT.createPlot(par)
 
             -- Screen coordinates of the plot points
             pointsX = {},
-            pointsY = {}
+            pointsY = {},
+
+            -- Data and text for the value at the cursor
+            buckets = nil,
+            cursorText = nil
         }
     end
 end
@@ -366,15 +508,19 @@ function PLOT_COMPONENT.clear()
     for _, signal in ipairs(signals) do
         signal.pointsX = {}
         signal.pointsY = {}
+        signal.buckets = nil
+        signal.cursorText = nil
     end
 end
 
 ---
 --- Change the visible time in milliseconds
 --- Existing plot points do not match the new time axis and are removed
+--- The cursor returns to the start, its old time can be outside the new window
 ---
 function PLOT_COMPONENT.setTimeWindow(milliseconds)
     settings.time_window = milliseconds
+    cursorTime = 0
     PLOT_COMPONENT.clear()
 end
 
@@ -388,6 +534,8 @@ end
 --- {
 ---     index,              -- signal number
 ---     buckets = {         -- arrays with one item per bucket, nil when empty
+---         firstValue = {},
+---         firstTime = {},
 ---         minValue = {},
 ---         minTime = {},   -- milliseconds after the start of the time window
 ---         maxValue = {},
@@ -399,8 +547,21 @@ function PLOT_COMPONENT.setSignalData(par)
     local signal = signals[par.index]
     signal.pointsX = {}
     signal.pointsY = {}
+    signal.buckets = par.buckets
 
     buildSignal(signal, par.buckets)
+    updateCursorText(signal)
+end
+
+---
+--- Move the cursor to a time in milliseconds after the start of the window
+--- The values are looked up once, drawing only uses the result
+---
+function PLOT_COMPONENT.setCursor(milliseconds)
+    cursorTime = milliseconds
+    for _, signal in ipairs(signals) do
+        updateCursorText(signal)
+    end
 end
 
 ---
@@ -410,7 +571,8 @@ end
 --- {
 ---     time_offset,        -- start of the time axis in milliseconds
 ---     loading,            -- true to show a loading message instead of signals
----     message             -- optional, text in the top right corner of the chart
+---     message,            -- optional, text in the top right corner of the chart
+---     show_cursor         -- optional, true to show the cursor line and values
 --- }
 ---
 function PLOT_COMPONENT.draw(par)
@@ -428,6 +590,10 @@ function PLOT_COMPONENT.draw(par)
 
     if par.message then
         drawMessage(par.message)
+    end
+
+    if par.show_cursor then
+        drawCursor(par.time_offset)
     end
 end
 

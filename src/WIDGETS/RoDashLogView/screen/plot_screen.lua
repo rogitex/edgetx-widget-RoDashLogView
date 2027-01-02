@@ -10,6 +10,7 @@ Purpose:
 Features:
     - Display four telemetry parameter plots.
     - Select and configure four telemetry parameters.
+    - Show the values at a movable vertical line (V).
     - Move the visible time window (T).
     - Zoom the visible time window (S).
     - Navigate between parameter selections using the screen controls.
@@ -43,7 +44,7 @@ Plot data:
     Zoom in to see all values.
 
 Plot drawing:
-    Grid, labels, value scales and signals are drawn by
+    Grid, labels, value scales, signals and the value line are drawn by
     lib_plot_component.lua.
 
 Settings:
@@ -57,7 +58,8 @@ Interaction modes:
         Normal plot display.
 
     MODE_SELECT
-        Select one of the four plot parameters, the time axis or the zoom.
+        Select one of the four plot parameters, the value line, the time
+        axis or the zoom.
 
     MODE_EDIT
         Browse available telemetry parameters for the selected plot.
@@ -68,6 +70,10 @@ Interaction modes:
     MODE_ZOOM_EDIT
         Change the visible time: 30 seconds, 1 minute, 2 minutes and then
         in steps of 2 minutes up to the complete log.
+
+    MODE_CURSOR_EDIT
+        Show a vertical line with the plot values and move it through the
+        visible time window. The line starts in the middle.
 
 Screen interface:
     create(par)
@@ -95,14 +101,16 @@ local MODE_SELECT = 2
 local MODE_EDIT = 3
 local MODE_TIME_EDIT = 4
 local MODE_ZOOM_EDIT = 5
+local MODE_CURSOR_EDIT = 6
 
 local mode = MODE_NORMAL
 local selectedItem = 1
 
--- Four telemetry parameters + time axis + zoom
+-- Four telemetry parameters + value line + time axis + zoom
 local PARAMETER_COUNT = 4
-local TIME_ITEM = PARAMETER_COUNT + 1
-local ZOOM_ITEM = PARAMETER_COUNT + 2
+local CURSOR_ITEM = PARAMETER_COUNT + 1
+local TIME_ITEM = PARAMETER_COUNT + 2
+local ZOOM_ITEM = PARAMETER_COUNT + 3
 local ITEM_COUNT = ZOOM_ITEM
 
 -- Plot time navigation in milliseconds
@@ -114,6 +122,11 @@ local DEFAULT_TIME_WINDOW = 60000
 local MIN_TIME_WINDOW = 30000
 local ZOOM_STEP = 120000
 local timeWindow = DEFAULT_TIME_WINDOW
+
+-- Value line: number of steps from the left to the right side of the plot.
+-- Independent of the visible time, use an even number to start in the middle.
+local CURSOR_STEPS = 30
+local cursorStep = CURSOR_STEPS // 2
 
 -- Plot data loading states
 local LOAD_READ = 1
@@ -403,6 +416,21 @@ local function changeZoom(direction)
     loadPlotData()
 end
 
+---
+--- Place the value line, limited to the visible time window
+---
+local function setCursorStep(step)
+    cursorStep = math.max(0, math.min(CURSOR_STEPS, step))
+    lib_plot.setCursor(cursorStep * timeWindow // CURSOR_STEPS)
+end
+
+---
+--- Move the value line: 1 = to the right, -1 = to the left
+---
+local function moveCursor(direction)
+    if mode ~= MODE_CURSOR_EDIT then return end
+    setCursorStep(cursorStep + direction)
+end
 
 ---
 --- Get the displayed parameter name for a plot item
@@ -425,6 +453,9 @@ end
 --- Get background color for the currently selectable plot item
 ---
 local function getColorSelectableItem(itemNumber)
+    if mode == MODE_CURSOR_EDIT and itemNumber == CURSOR_ITEM then
+        return theme.colors.medium
+    end
     if mode == MODE_TIME_EDIT and itemNumber == TIME_ITEM then
         return theme.colors.medium
     end
@@ -455,14 +486,28 @@ local function drawBackground(widget)
 end
 
 ---
+--- Draw small button in the top row
+---
+local function drawTopButton(text, column, itemNumber)
+    lib_view.headerView({
+        header_text = text,
+        raster = lib_raster.getPosition(1, column),
+        merge = { row = 0.9, column = 0.8 },
+        theme = theme,
+        set_text_color = theme.colors.bright,
+        set_background_color = getColorSelectableItem(itemNumber)
+    })
+end
+
+---
 --- Draw plot header and parameter selection components
 ---
 local function drawHeader(widget)
     local filename = widget.selectedLogFilename or NAME
     local font = SMLSIZE + SHADOWED + theme.colors.bright
     local filenameX = 10
-    local timeButtonX = lib_raster.getPosition(1, 9).x
-    local maxWidth = timeButtonX - filenameX - 10
+    local firstButtonX = lib_raster.getPosition(1, 8).x
+    local maxWidth = firstButtonX - filenameX - 10
 
     -- Truncate filename when it exceeds available space
     while #filename > 0 do
@@ -509,25 +554,10 @@ local function drawHeader(widget)
         })
     end
 
-    -- X-axis time selection
-    lib_view.headerView({
-        header_text = "T",
-        raster = lib_raster.getPosition(1, 9),
-        merge = { row = 0.9, column = 0.8 },
-        theme = theme,
-        set_text_color = theme.colors.bright,
-        set_background_color = getColorSelectableItem(TIME_ITEM)
-    })
-
-    -- X-axis scale (zoom) selection
-    lib_view.headerView({
-        header_text = "S",
-        raster = lib_raster.getPosition(1, 10),
-        merge = { row = 0.9, column = 0.8 },
-        theme = theme,
-        set_text_color = theme.colors.bright,
-        set_background_color = getColorSelectableItem(ZOOM_ITEM)
-    })
+    -- Value line, X-axis time and X-axis scale (zoom) selection
+    drawTopButton("V", 8, CURSOR_ITEM)
+    drawTopButton("T", 9, TIME_ITEM)
+    drawTopButton("S", 10, ZOOM_ITEM)
 end
 
 ---
@@ -537,7 +567,8 @@ local function drawBody()
     lib_plot.draw({
         time_offset = timeOffset,
         loading = loadState ~= LOAD_READY,
-        message = plotSampled and "SAMPLED" or nil
+        message = plotSampled and "SAMPLED" or nil,
+        show_cursor = mode == MODE_CURSOR_EDIT
     })
 end
 
@@ -670,12 +701,17 @@ end
 ---
 function PLOT_VIEW_SCREEN.confirmSelection(widget)
     if mode ~= MODE_SELECT then return end
-    -- Fifth header: time axis
+    -- V header: value line
+    if selectedItem == CURSOR_ITEM then
+        PLOT_VIEW_SCREEN.startCursorEditing()
+        return
+    end
+    -- T header: time axis
     if selectedItem == TIME_ITEM then
         PLOT_VIEW_SCREEN.startTimeEditing()
         return
     end
-    -- Sixth header: zoom
+    -- S header: zoom
     if selectedItem == ZOOM_ITEM then
         PLOT_VIEW_SCREEN.startZoomEditing()
         return
@@ -710,7 +746,7 @@ end
 ---
 function PLOT_VIEW_SCREEN.startEditing()
     if mode ~= MODE_SELECT then return end
-    -- Time axis is not a telemetry parameter
+    -- Value line, time axis and zoom are not telemetry parameters
     if selectedItem > PARAMETER_COUNT then return end
     selectedParameters[selectedItem] =
     getParameterIndex(signals[selectedItem].parameter)
@@ -872,6 +908,46 @@ end
 ---
 function PLOT_VIEW_SCREEN.isZoomEditing()
     return mode == MODE_ZOOM_EDIT
+end
+
+---
+--- Show the value line in the middle, from selected V header
+---
+function PLOT_VIEW_SCREEN.startCursorEditing()
+    if mode ~= MODE_SELECT then return end
+    if selectedItem ~= CURSOR_ITEM then return end
+    setCursorStep(CURSOR_STEPS // 2)
+    mode = MODE_CURSOR_EDIT
+end
+
+---
+--- Hide the value line and return to selected V header
+---
+function PLOT_VIEW_SCREEN.stopCursorEditing()
+    if mode ~= MODE_CURSOR_EDIT then return end
+    selectedItem = CURSOR_ITEM
+    mode = MODE_SELECT
+end
+
+---
+--- Move value line to the left
+---
+function PLOT_VIEW_SCREEN.moveCursorPrevious()
+    moveCursor(-1)
+end
+
+---
+--- Move value line to the right
+---
+function PLOT_VIEW_SCREEN.moveCursorNext()
+    moveCursor(1)
+end
+
+---
+--- Check value line mode
+---
+function PLOT_VIEW_SCREEN.isCursorEditing()
+    return mode == MODE_CURSOR_EDIT
 end
 
 ---
