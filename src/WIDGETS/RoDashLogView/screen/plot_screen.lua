@@ -164,10 +164,10 @@ local plotSampled = false
 
 -- Position and size of the chart area
 local CHART = {
-    x = 78,
-    y = 38,
-    w = 330,
-    h = 205
+    x = 48,
+    y = 40,
+    w = 385,
+    h = 204
 }
 
 -- Selected parameter per plot signal, colors are assigned in create()
@@ -653,6 +653,9 @@ function PLOT_VIEW_SCREEN.create(par)
         rows = par.row_count
     })
 
+    local labelLeftX = 4
+    local labelRightX = CHART.x + CHART.w + 4
+
     lib_plot.createPlot({
         x = CHART.x,
         y = CHART.y,
@@ -664,13 +667,13 @@ function PLOT_VIEW_SCREEN.create(par)
         bucket_count = BUCKET_COUNT,
         theme = theme,
         signals = {
-            -- Value labels left of the chart
-            { color = signals[1].color, label_x = 0, min = 0, max = 100 },
-            { color = signals[2].color, label_x = 38, min = -120, max = -40 },
+            -- Value labels left of the chart, above and below the grid line
+            { color = signals[1].color, label_x = labelLeftX, label_position = "above", min = 0, max = 100 },
+            { color = signals[2].color, label_x = labelLeftX, label_position = "below", min = -120, max = -40 },
 
-            -- Value labels right of the chart
-            { color = signals[3].color, label_x = CHART.x + CHART.w + 6, min = -120, max = -40 },
-            { color = signals[4].color, label_x = CHART.x + CHART.w + 42, min = -120, max = -40 }
+            -- Value labels right of the chart, above and below the grid line
+            { color = signals[3].color, label_x = labelRightX, label_position = "above", min = -120, max = -40 },
+            { color = signals[4].color, label_x = labelRightX, label_position = "below", min = -120, max = -40 }
         }
     })
 end

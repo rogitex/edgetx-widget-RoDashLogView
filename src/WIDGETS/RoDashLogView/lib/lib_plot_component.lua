@@ -56,6 +56,9 @@ local settings = {
 
 local signals = {}
 
+-- Maximum length of a value label: 5 digits and a decimal point
+local MAX_LABEL_LENGTH = 6
+
 -- Cursor time in milliseconds after the start of the time window
 local cursorTime = 0
 
@@ -111,10 +114,29 @@ local function getAxisScale(minValue, maxValue)
 end
 
 ---
---- Format automatic axis label
+--- Format a value that does not fit in 5 digits: 120000 = 120k, 12000000 = 12M
+---
+local function formatLargeValue(value)
+    local suffix = "k"
+    value = value / 1000
+
+    if math.abs(value) >= 10000 then
+        suffix = "M"
+        value = value / 1000
+    end
+
+    local decimals = value ~= math.floor(value) and math.abs(value) < 1000 and 1 or 0
+    return string.format("%." .. decimals .. "f", value) .. suffix
+end
+
+---
+--- Format automatic axis label with a maximum of 5 digits
+--- The minus sign of a negative value replaces one digit
 --- interval is the value range of one grid row
 ---
 local function formatAxisValue(value, interval)
+    if value >= 100000 or value <= -10000 then return formatLargeValue(value) end
+
     local decimals = 0
 
     if interval < 0.01 then
@@ -127,7 +149,14 @@ local function formatAxisValue(value, interval)
 
     if math.abs(value) < 0.000001 then value = 0 end
 
-    return string.format("%." .. decimals .. "f", value)
+    -- Remove decimals when the label becomes too long
+    local text = string.format("%." .. decimals .. "f", value)
+    while decimals > 0 and #text > MAX_LABEL_LENGTH do
+        decimals = decimals - 1
+        text = string.format("%." .. decimals .. "f", value)
+    end
+
+    return text
 end
 
 ---
@@ -295,6 +324,17 @@ end
 --- Draw horizontal grid lines with the value labels of all parameters
 ---
 local function drawValueAxis()
+    local font = SMLSIZE + SHADOWED
+    local _, textHeight = lcd.sizeText("0", font)
+
+    -- Vertical position of a label relative to its grid line.
+    -- The text height includes 4 empty pixels above and below the digits,
+    -- this is corrected to place the digits close to the grid line.
+    local labelOffsets = {
+        above = 3 - textHeight,
+        below = -2
+    }
+
     for row = 0, settings.rows do
         local y = settings.y + row * settings.h / settings.rows
         lcd.drawLine(
@@ -306,9 +346,9 @@ local function drawValueAxis()
         for _, signal in ipairs(signals) do
             local interval = (signal.axisMax - signal.axisMin) / settings.rows
             lcd.drawText(
-                    signal.labelX, y - 5,
+                    signal.labelX, y + labelOffsets[signal.labelPosition],
                     formatAxisValue(signal.axisMax - row * interval, interval),
-                    SMLSIZE + SHADOWED + signal.color
+                    font + signal.color
             )
         end
     end
@@ -316,6 +356,7 @@ end
 
 ---
 --- Draw vertical grid lines with the time labels
+--- Time labels are placed lower than the value labels below the last grid line
 ---
 local function drawTimeAxis(timeOffset)
     local font = SMLSIZE + SHADOWED + settings.theme.colors.light
@@ -329,10 +370,10 @@ local function drawTimeAxis(timeOffset)
         )
 
         local label = PLOT_COMPONENT.formatTime(timeOffset + column * settings.time_window / settings.columns)
-        local textWidth = lcd.sizeText(label, font)
+        local textWidth, textHeight = lcd.sizeText(label, font)
         lcd.drawText(
                 x - textWidth / 2,
-                settings.y + settings.h + 7,
+                settings.y + settings.h + textHeight - 4,
                 label,
                 font
         )
@@ -482,6 +523,7 @@ end
 ---         {
 ---             color,
 ---             label_x,    -- x-position of the value labels
+---             label_position, -- "above" or "below" the grid line
 ---             min,        -- value scale until data is available
 ---             max
 ---         }
@@ -504,6 +546,7 @@ function PLOT_COMPONENT.createPlot(par)
         signals[i] = {
             color = signal.color,
             labelX = signal.label_x,
+            labelPosition = signal.label_position,
 
             -- Value scale of the Y-axis
             axisMin = signal.min,
