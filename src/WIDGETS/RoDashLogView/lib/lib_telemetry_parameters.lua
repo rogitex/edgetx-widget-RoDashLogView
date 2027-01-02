@@ -15,9 +15,10 @@ Why only one time window is read:
 
 Value buckets:
     The time window is divided into buckets. Each bucket only keeps the
-    first, lowest and highest value, including their times. The amount of
-    data is therefore independent of the log interval and peaks remain
-    visible. The first value is used to show the value at a given time.
+    first, last, lowest and highest value, including their times. The
+    amount of data is therefore independent of the log interval and peaks
+    remain visible. The first and last value are used to show the value at
+    a given time.
 
 Sampling:
     A large time window can contain more rows than can be read within a
@@ -282,6 +283,7 @@ end
 ---     buckets = {                     -- one item per parameter
 ---         {
 ---             firstValue = {}, firstTime = {},
+---             lastValue = {}, lastTime = {},
 ---             minValue = {}, minTime = {},
 ---             maxValue = {}, maxTime = {}
 ---         }
@@ -300,6 +302,7 @@ function TELEMETRY_PARAMETERS.startWindowRead(par)
     for slot = 1, #par.parameters do
         buckets[slot] = {
             firstValue = {}, firstTime = {},
+            lastValue = {}, lastTime = {},
             minValue = {}, minTime = {},
             maxValue = {}, maxTime = {}
         }
@@ -404,7 +407,7 @@ local function readRow(reader)
 end
 
 ---
---- Store value when it is the lowest or highest value of the bucket
+--- Store value when it is the first, last, lowest or highest of the bucket
 --- Equal values keep the first time as minimum and the last time as maximum
 ---
 local function storeValue(bucket, index, time, value)
@@ -413,6 +416,10 @@ local function storeValue(bucket, index, time, value)
         bucket.firstValue[index] = value
         bucket.firstTime[index] = time
     end
+
+    -- Rows are ordered by time, the last stored value remains
+    bucket.lastValue[index] = value
+    bucket.lastTime[index] = time
 
     if not minValue or value < minValue then
         bucket.minValue[index] = value

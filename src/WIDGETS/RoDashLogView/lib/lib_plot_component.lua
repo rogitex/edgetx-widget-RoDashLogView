@@ -62,6 +62,7 @@ local cursorTime = 0
 -- Samples available in a bucket: time field and value field
 local BUCKET_SAMPLES = {
     { time = "firstTime", value = "firstValue" },
+    { time = "lastTime", value = "lastValue" },
     { time = "minTime", value = "minValue" },
     { time = "maxTime", value = "maxValue" }
 }
@@ -339,6 +340,22 @@ local function drawTimeAxis(timeOffset)
 end
 
 ---
+--- Draw X-axis and both Y-axes on top of the grid
+--- Value labels are on both sides of the chart, so each side has a Y-axis
+---
+local function drawAxisLines()
+    local left = settings.x
+    local right = settings.x + settings.w
+    local top = settings.y
+    local bottom = settings.y + settings.h
+    local color = settings.theme.colors.bright
+
+    lcd.drawLine(left, bottom, right, bottom, SOLID, color)
+    lcd.drawLine(left, top, left, bottom, SOLID, color)
+    lcd.drawLine(right, top, right, bottom, SOLID, color)
+end
+
+---
 --- Draw telemetry signal
 --- Runs for every plot point on each refresh, keep this loop small
 ---
@@ -363,7 +380,7 @@ end
 local function drawCursorValues(cursorX, timeOffset)
     local font = SMLSIZE + SHADOWED
     local lines = {
-        { text = PLOT_COMPONENT.formatTime(timeOffset + cursorTime), color = settings.theme.colors.bright }
+        { text = PLOT_COMPONENT.formatTime(timeOffset + cursorTime), color = settings.theme.colors.light }
     }
     for _, signal in ipairs(signals) do
         if signal.cursorText then
@@ -405,13 +422,15 @@ end
 
 ---
 --- Draw vertical cursor line with values
+--- The line and its time have the same color as the time axis labels
 ---
 local function drawCursor(timeOffset)
     local x = math.floor(settings.x + cursorTime * settings.w / settings.time_window)
     lcd.drawLine(
             x, settings.y,
             x, settings.y + settings.h,
-            SOLID + settings.theme.colors.bright
+            SOLID,
+            settings.theme.colors.light
     )
     drawCursorValues(x, timeOffset)
 end
@@ -536,6 +555,8 @@ end
 ---     buckets = {         -- arrays with one item per bucket, nil when empty
 ---         firstValue = {},
 ---         firstTime = {},
+---         lastValue = {},
+---         lastTime = {},
 ---         minValue = {},
 ---         minTime = {},   -- milliseconds after the start of the time window
 ---         maxValue = {},
@@ -578,6 +599,7 @@ end
 function PLOT_COMPONENT.draw(par)
     drawValueAxis()
     drawTimeAxis(par.time_offset)
+    drawAxisLines()
 
     if par.loading then
         drawLoading()

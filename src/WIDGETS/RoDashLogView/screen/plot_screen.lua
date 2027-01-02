@@ -73,7 +73,9 @@ Interaction modes:
 
     MODE_CURSOR_EDIT
         Show a vertical line with the plot values and move it through the
-        visible time window. The line starts in the middle.
+        visible time window. The line starts in the middle. At the edge of
+        the plot, the time window jumps one complete window (S) until the
+        begin or end of the log is reached.
 
 Screen interface:
     create(par)
@@ -344,6 +346,17 @@ local function getMaxTimeOffset()
 end
 
 ---
+--- Change the start of the visible time window, limited to the log
+---
+local function setTimeOffset(offset)
+    offset = math.max(0, math.min(getMaxTimeOffset(), offset))
+    if offset == timeOffset then return end
+
+    timeOffset = offset
+    loadPlotData()
+end
+
+---
 --- Move visible plot time window
 --- Use 30-second steps and allow a final partial step
 ---
@@ -351,19 +364,11 @@ local function moveTime(direction)
     if mode ~= MODE_TIME_EDIT then return end
 
     -- Always move to a regular step, also from a partial step
-    local nextOffset
     if direction > 0 then
-        nextOffset = (timeOffset // TIME_STEP + 1) * TIME_STEP
+        setTimeOffset((timeOffset // TIME_STEP + 1) * TIME_STEP)
     else
-        nextOffset = (timeOffset - 1) // TIME_STEP * TIME_STEP
+        setTimeOffset((timeOffset - 1) // TIME_STEP * TIME_STEP)
     end
-
-    -- The final position can be a partial step
-    nextOffset = math.max(0, math.min(getMaxTimeOffset(), nextOffset))
-    if nextOffset == timeOffset then return end
-
-    timeOffset = nextOffset
-    loadPlotData()
 end
 
 ---
@@ -417,19 +422,39 @@ local function changeZoom(direction)
 end
 
 ---
---- Place the value line, limited to the visible time window
+--- Place the value line in the visible time window
 ---
 local function setCursorStep(step)
-    cursorStep = math.max(0, math.min(CURSOR_STEPS, step))
+    cursorStep = step
     lib_plot.setCursor(cursorStep * timeWindow // CURSOR_STEPS)
 end
 
 ---
+--- Jump one complete time window: 1 = forward, -1 = backward
+--- The value line keeps its time, so it appears at the opposite side.
+--- The last jump can be smaller, the line is then placed in between.
+---
+local function jumpTimeWindow(direction)
+    local previousOffset = timeOffset
+    setTimeOffset(timeOffset + direction * timeWindow)
+
+    local jumpSteps = (timeOffset - previousOffset) * CURSOR_STEPS / timeWindow
+    setCursorStep(cursorStep - math.floor(jumpSteps + 0.5))
+end
+
+---
 --- Move the value line: 1 = to the right, -1 = to the left
+--- At the edge the plot continues with the next or previous time window
 ---
 local function moveCursor(direction)
     if mode ~= MODE_CURSOR_EDIT then return end
-    setCursorStep(cursorStep + direction)
+
+    local nextStep = cursorStep + direction
+    if nextStep >= 0 and nextStep <= CURSOR_STEPS then
+        setCursorStep(nextStep)
+    else
+        jumpTimeWindow(direction)
+    end
 end
 
 ---
