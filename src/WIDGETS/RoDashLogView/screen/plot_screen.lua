@@ -29,13 +29,17 @@ Plot data:
         Read the time window, spread over multiple refreshes.
 
     LOAD_BUILD
-        Calculate scale and screen coordinates, one signal per refresh.
+        Pass the data to the plot component, one signal per refresh.
 
     LOAD_READY
-        Draw the signals using the calculated screen coordinates.
+        The plot component draws the signals.
 
     This keeps every refresh below the EdgeTX instruction limit,
     independent of the log interval and log file size.
+
+Plot drawing:
+    Grid, labels, value scales and signals are drawn by
+    lib_plot_component.lua.
 
 Settings:
     Plot configuration is managed by plot_settings.lua.
@@ -74,6 +78,7 @@ local lib_telemetry = loadScript("/WIDGETS/RoDashLogView/lib/lib_telemetry_param
 local plot_settings = loadScript("/WIDGETS/RoDashLogView/control/plot_settings.lua")()
 local lib_raster = loadScript("/WIDGETS/RoDashLogView/lib/lib_simple_raster.lua")()
 local lib_view = loadScript("/WIDGETS/RoDashLogView/lib/lib_view_component.lua")()
+local lib_plot = loadScript("/WIDGETS/RoDashLogView/lib/lib_plot_component.lua")()
 
 -- Interaction modes
 local MODE_NORMAL = 1
@@ -123,46 +128,21 @@ local loadedFilename = nil
 local logInfo = nil
 local telemetryReader = nil
 
--- Chart configuration
+-- Position and size of the chart area
 local CHART = {
     x = 78,
     y = 38,
     w = 330,
-    h = 205,
-    rows = 4,
-    columns = 5
+    h = 205
 }
 
--- X-position of the axis labels per parameter
-local AXIS_LABEL_X = { 0, 38, CHART.x + CHART.w + 6, CHART.x + CHART.w + 42 }
-
----
---- Create plot signal with default scale
----
-local function createSignal(min, max)
-    return {
-        parameter = "-",
-        column = nil,
-        color = nil,
-
-        -- Value scale of the Y-axis
-        axisMin = min,
-        axisMax = max,
-
-        -- Screen coordinates of the plot points
-        pointsX = {},
-        pointsY = {}
-    }
-end
-
--- Plot parameter configuration
+-- Selected parameter per plot signal, colors are assigned in create()
 local signals = {
-    createSignal(0, 100),
-    createSignal(-120, -40),
-    createSignal(-120, -40),
-    createSignal(-120, -40)
+    { parameter = "-", column = nil, color = nil },
+    { parameter = "-", column = nil, color = nil },
+    { parameter = "-", column = nil, color = nil },
+    { parameter = "-", column = nil, color = nil }
 }
-
 
 ---
 --- Restore saved plot parameters from the transmitter model configuration
@@ -195,150 +175,6 @@ local function loadPlotParameters(widget)
 end
 
 ---
---- Calculate rounded automatic axis scale
----
-local function getAxisScale(minValue, maxValue)
-    local range = maxValue - minValue
-
-    if range <= 0 then
-        range = 1
-        minValue = minValue - 0.5
-        maxValue = maxValue + 0.5
-    end
-
-    local roughStep = range / 4
-    local magnitude = 10 ^ math.floor(math.log(roughStep) / math.log(10))
-    local fraction = roughStep / magnitude
-    local step
-
-    if fraction <= 1 then
-        step = magnitude
-    elseif fraction <= 2 then
-        step = 2 * magnitude
-    elseif fraction <= 5 then
-        step = 5 * magnitude
-    else
-        step = 10 * magnitude
-    end
-
-    local axisMin = math.floor(minValue / step) * step
-    local axisMax = math.ceil(maxValue / step) * step
-
-    if axisMax <= axisMin then
-        axisMax = axisMin + step
-    end
-
-    return axisMin, axisMax
-end
-
----
---- Format automatic axis label
----
-local function formatAxisValue(value, range)
-    local interval = range / 4
-    local decimals = 0
-
-    if interval < 0.01 then
-        decimals = 3
-    elseif interval < 0.1 then
-        decimals = 2
-    elseif interval < 1 then
-        decimals = 1
-    end
-
-    if math.abs(value) < 0.000001 then value = 0 end
-
-    return string.format("%." .. decimals .. "f", value)
-end
-
----
---- Get lowest and highest value of all buckets, nil when there are no values
----
-local function getValueRange(buckets)
-    local lowest, highest
-
-    for index = 1, BUCKET_COUNT + 1 do
-        local minValue = buckets.minValue[index]
-        if minValue then
-            local maxValue = buckets.maxValue[index]
-            if not lowest or minValue < lowest then lowest = minValue end
-            if not highest or maxValue > highest then highest = maxValue end
-        end
-    end
-
-    return lowest, highest
-end
-
----
---- Update automatic signal scale for the visible time window
----
-local function updateSignalScale(signal, lowest, highest)
-    local range = highest - lowest
-    local margin = range > 0 and range * 0.1 or math.max(math.abs(lowest) * 0.1, 1)
-
-    -- Keep zero as the lower axis limit for non-negative signals
-    local minValue = lowest >= 0 and 0 or lowest - margin
-
-    -- Always keep upper margin
-    signal.axisMin, signal.axisMax = getAxisScale(minValue, highest + margin)
-end
-
----
---- Add plot point, a horizontal line only needs a begin and end point
----
-local function addPoint(signal, x, y)
-    local pointsX = signal.pointsX
-    local pointsY = signal.pointsY
-    local count = #pointsX
-
-    if count > 1 and pointsY[count] == y and pointsY[count - 1] == y then
-        pointsX[count] = x
-        return
-    end
-
-    pointsX[count + 1] = x
-    pointsY[count + 1] = y
-end
-
----
---- Calculate the scale and all screen coordinates of a signal
----
-local function buildSignal(signal, buckets)
-    local lowest, highest = getValueRange(buckets)
-    if not lowest then return end
-
-    updateSignalScale(signal, lowest, highest)
-
-    local bottom = CHART.y + CHART.h
-    local axisMin = signal.axisMin
-    local scaleX = CHART.w / TIME_WINDOW
-    local scaleY = CHART.h / (signal.axisMax - axisMin)
-
-    for index = 1, BUCKET_COUNT + 1 do
-        local minValue = buckets.minValue[index]
-        if minValue then
-            local minTime = buckets.minTime[index]
-            local maxTime = buckets.maxTime[index]
-            local minX = math.floor(CHART.x + minTime * scaleX)
-            local maxX = math.floor(CHART.x + maxTime * scaleX)
-            local minY = math.floor(bottom - (minValue - axisMin) * scaleY)
-            local maxY = math.floor(bottom - (buckets.maxValue[index] - axisMin) * scaleY)
-
-            -- Add points in order of time
-            if minTime < maxTime then
-                addPoint(signal, minX, minY)
-                addPoint(signal, maxX, maxY)
-            elseif minTime > maxTime then
-                addPoint(signal, maxX, maxY)
-                addPoint(signal, minX, minY)
-            else
-                addPoint(signal, minX, minY)
-            end
-        end
-    end
-end
-
----
 --- Remove plot data and stop the active read action
 ---
 local function clearPlotData()
@@ -347,11 +183,7 @@ local function clearPlotData()
         telemetryReader = nil
     end
 
-    for _, signal in ipairs(signals) do
-        signal.pointsX = {}
-        signal.pointsY = {}
-    end
-
+    lib_plot.clear()
     loadState = LOAD_READY
 end
 
@@ -401,7 +233,10 @@ local function updatePlotData()
             loadState = LOAD_BUILD
         end
     elseif loadState == LOAD_BUILD then
-        buildSignal(signals[buildIndex], telemetryReader.buckets[buildIndex])
+        lib_plot.setSignalData({
+            index = buildIndex,
+            buckets = telemetryReader.buckets[buildIndex]
+        })
         buildIndex = buildIndex + 1
 
         if buildIndex > PARAMETER_COUNT then
@@ -461,22 +296,6 @@ local function updateAvailableParameters(widget)
 
     loadPlotParameters(widget)
     loadPlotData()
-end
-
----
---- Format elapsed plot time as MM:SS or HH:MM:SS
----
-local function formatPlotTime(milliseconds)
-    local totalSeconds = math.floor(milliseconds / 1000)
-    local hours = math.floor(totalSeconds / 3600)
-    local minutes = math.floor((totalSeconds % 3600) / 60)
-    local seconds = totalSeconds % 60
-
-    if hours > 0 then
-        return string.format("%d:%02d:%02d", hours, minutes, seconds)
-    end
-
-    return string.format("%02d:%02d", minutes, seconds)
 end
 
 ---
@@ -591,8 +410,8 @@ local function drawHeader(widget)
     )
 
     local timeLabel =
-    formatPlotTime(timeOffset) .. "-" ..
-            formatPlotTime(timeOffset + TIME_WINDOW)
+    lib_plot.formatTime(timeOffset) .. "-" ..
+            lib_plot.formatTime(timeOffset + TIME_WINDOW)
 
     local timeColor = mode == MODE_TIME_EDIT
             and theme.status_colors.status_yellow
@@ -629,102 +448,13 @@ local function drawHeader(widget)
 end
 
 ---
---- Draw horizontal grid lines with the value labels of all parameters
----
-local function drawValueAxis()
-    for row = 0, CHART.rows do
-        local y = CHART.y + row * CHART.h / CHART.rows
-        lcd.drawLine(
-                CHART.x, y,
-                CHART.x + CHART.w, y,
-                SOLID + theme.colors.medium
-        )
-
-        for i, signal in ipairs(signals) do
-            local range = signal.axisMax - signal.axisMin
-            local value = signal.axisMax - row * range / CHART.rows
-            lcd.drawText(
-                    AXIS_LABEL_X[i], y - 5,
-                    formatAxisValue(value, range),
-                    SMLSIZE + SHADOWED + signal.color
-            )
-        end
-    end
-end
-
----
---- Draw vertical grid lines with the time labels
----
-local function drawTimeAxis()
-    local font = SMLSIZE + SHADOWED + theme.colors.light
-
-    for column = 0, CHART.columns do
-        local x = CHART.x + column * CHART.w / CHART.columns
-        lcd.drawLine(
-                x, CHART.y,
-                x, CHART.y + CHART.h,
-                SOLID + theme.colors.medium
-        )
-
-        local label = formatPlotTime(timeOffset + column * TIME_WINDOW / CHART.columns)
-        local textWidth = lcd.sizeText(label, font)
-        lcd.drawText(
-                x - textWidth / 2,
-                CHART.y + CHART.h + 7,
-                label,
-                font
-        )
-    end
-end
-
----
---- Draw telemetry signal
---- Runs for every plot point on each refresh, keep this loop small
----
-local function drawSignal(signal)
-    local pointsX = signal.pointsX
-    local pointsY = signal.pointsY
-    local color = signal.color
-    local drawLine = lcd.drawLine
-    local x1, y1 = pointsX[1], pointsY[1]
-
-    for i = 2, #pointsX do
-        local x2, y2 = pointsX[i], pointsY[i]
-        drawLine(x1, y1, x2, y2, SOLID, color)
-        x1, y1 = x2, y2
-    end
-end
-
----
---- Draw loading message in the center of the chart
----
-local function drawLoading()
-    local text = "Loading..."
-    local font = SMLSIZE + SHADOWED + theme.colors.bright
-    local textWidth = lcd.sizeText(text, font)
-    lcd.drawText(
-            CHART.x + (CHART.w - textWidth) / 2,
-            CHART.y + CHART.h / 2 - 20,
-            text,
-            font
-    )
-end
-
----
 --- Draw plot screen body
 ---
 local function drawBody()
-    drawValueAxis()
-    drawTimeAxis()
-
-    if loadState ~= LOAD_READY then
-        drawLoading()
-        return
-    end
-
-    for _, signal in ipairs(signals) do
-        drawSignal(signal)
-    end
+    lib_plot.draw({
+        time_offset = timeOffset,
+        loading = loadState ~= LOAD_READY
+    })
 end
 
 ---
@@ -783,6 +513,26 @@ function PLOT_VIEW_SCREEN.create(par)
         rows = par.row_count
     })
 
+    lib_plot.createPlot({
+        x = CHART.x,
+        y = CHART.y,
+        w = CHART.w,
+        h = CHART.h,
+        rows = 4,
+        columns = 5,
+        time_window = TIME_WINDOW,
+        bucket_count = BUCKET_COUNT,
+        theme = theme,
+        signals = {
+            -- Value labels left of the chart
+            { color = signals[1].color, label_x = 0, min = 0, max = 100 },
+            { color = signals[2].color, label_x = 38, min = -120, max = -40 },
+
+            -- Value labels right of the chart
+            { color = signals[3].color, label_x = CHART.x + CHART.w + 6, min = -120, max = -40 },
+            { color = signals[4].color, label_x = CHART.x + CHART.w + 42, min = -120, max = -40 }
+        }
+    })
 end
 
 ---
